@@ -1,4 +1,5 @@
 #include "PadChain.h"
+#include <array>
 #include <cmath>
 
 namespace f64 {
@@ -15,6 +16,18 @@ void PadChain::prepare(double sr, int maxBlock)
     vcfR.prepare(spec);
     vcfL.reset();
     vcfR.reset();
+
+    // Left and right share their coefficients. Second-order values are set before reset(), so the filters
+    // have all their memory before the audio starts.
+    const auto shareCoefficients = [](juce::dsp::IIR::Filter<float>& left, juce::dsp::IIR::Filter<float>& right)
+    {
+        *left.coefficients = std::array<float, 6> { 1.f, 0.f, 0.f, 1.f, 0.f, 0.f };
+        right.coefficients = left.coefficients;
+    };
+    for (int b = 0; b < 3; ++b)
+        shareCoefficients(eqL[b], eqR[b]);
+    shareCoefficients(formantF1_L, formantF1_R);
+    shareCoefficients(formantF2_L, formantF2_R);
 
     for (int b = 0; b < 3; ++b)
     {
@@ -216,13 +229,10 @@ void PadChain::process(float* L, float* R, int n, const PadParams& p)
         const float gHi = std::pow(10.f, juce::jlimit(-24.f, 24.f, smEq[5]) / 20.f);
         *eqL[0].coefficients = juce::dsp::IIR::ArrayCoefficients<float>::makeLowShelf(
             sampleRate, juce::jlimit(20.f, 18000.f, smEq[0]), 0.707f, gLo);
-        *eqR[0].coefficients = *eqL[0].coefficients;
         *eqL[1].coefficients = juce::dsp::IIR::ArrayCoefficients<float>::makePeakFilter(
             sampleRate, juce::jlimit(40.f, 18000.f, smEq[2]), 1.0f, gMd);
-        *eqR[1].coefficients = *eqL[1].coefficients;
         *eqL[2].coefficients = juce::dsp::IIR::ArrayCoefficients<float>::makeHighShelf(
             sampleRate, juce::jlimit(100.f, 19000.f, smEq[4]), 0.707f, gHi);
-        *eqR[2].coefficients = *eqL[2].coefficients;
     }
 
     // ---------------- compressor coefficients
@@ -386,9 +396,7 @@ void PadChain::process(float* L, float* R, int n, const PadParams& p)
         lastVowelPos = targetF1;
         lastReso = reso;
         *formantF1_L.coefficients = juce::dsp::IIR::ArrayCoefficients<float>::makeBandPass(sampleRate, targetF1, reso);
-        *formantF1_R.coefficients = *formantF1_L.coefficients;
         *formantF2_L.coefficients = juce::dsp::IIR::ArrayCoefficients<float>::makeBandPass(sampleRate, targetF2, reso);
-        *formantF2_R.coefficients = *formantF2_L.coefficients;
     }
     const float f2Gain = 0.5f + p.ifx3 * 1.5f;
     const float fmtMix = p.ifx4;

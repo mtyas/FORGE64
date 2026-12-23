@@ -1,5 +1,9 @@
 #include "LuaEngine.h"
+#include <array>
+#include <cstdlib>
 #include <cstring>
+#include <new>
+#include <utility>
 
 namespace f64 {
 
@@ -77,7 +81,12 @@ int lf_outR(lua_State* Ls)
 
 int lf_rnd(lua_State* Ls)
 {
-    static thread_local uint32_t seed = 123456789;
+    // Each pad has its own noise sequence. Pads run on whichever worker thread is free, so a sequence kept
+    // per thread would come out differently every time.
+    static thread_local uint32_t compileTimeSeed = 123456789;
+    auto* engine = static_cast<LuaEngine*>(lua_touserdata(Ls, lua_upvalueindex(1)));
+    auto* ctx = engine != nullptr ? engine->activeCtxGet() : nullptr;
+    uint32_t& seed = ctx != nullptr && ctx->noiseSeed != nullptr ? *ctx->noiseSeed : compileTimeSeed;
     seed = seed * 1664525u + 1013904223u;
     const float f = (float) seed / 4294967296.0f;
     const int top = lua_gettop(Ls);
@@ -205,6 +214,99 @@ int lf_param(lua_State* Ls)
     return 1;
 }
 
+/** Memory for one script. Scripts that build tables while they run would otherwise call the system
+    allocator from the audio thread. Small blocks are recycled from a fixed arena; anything that does not
+    fit still comes from malloc. */
+class ScriptMemory
+{
+public:
+    static void* allocate(void* self, void* ptr, size_t oldSize, size_t newSize)
+    {
+        return static_cast<ScriptMemory*>(self)->reallocate(ptr, oldSize, newSize);
+    }
+
+private:
+    static constexpr size_t granularity = 16, numClasses = 513, arenaSize = 256 * 1024;
+
+    struct FreeBlock { FreeBlock* next; };
+
+    static size_t classFor(size_t size) { return (size + granularity - 1) / granularity; }
+
+    bool isInArena(const void* ptr) const
+    {
+        const auto* p = static_cast<const char*>(ptr);
+        return p >= arena && p < arena + arenaSize;
+    }
+
+    void* take(size_t size)
+    {
+        const size_t c = classFor(size);
+        if (c < numClasses)
+        {
+            if (auto* block = freeBlocks[c])
+            {
+                freeBlocks[c] = block->next;
+                return block;
+            }
+            if (used + c * granularity <= arenaSize)
+            {
+                void* block = arena + used;
+                used += c * granularity;
+                return block;
+            }
+        }
+        return std::malloc(size);
+    }
+
+    void release(void* ptr, size_t size)
+    {
+        if (! isInArena(ptr))
+        {
+            std::free(ptr);
+            return;
+        }
+        const size_t c = classFor(size);
+        freeBlocks[c] = new (ptr) FreeBlock { freeBlocks[c] };
+    }
+
+    void* reallocate(void* ptr, size_t oldSize, size_t newSize)
+    {
+        if (ptr == nullptr) // oldSize is then a type tag, not a size
+            return newSize > 0 ? take(newSize) : nullptr;
+        if (newSize == 0)
+        {
+            release(ptr, oldSize);
+            return nullptr;
+        }
+        if (isInArena(ptr) && classFor(oldSize) == classFor(newSize))
+            return ptr;
+        if (! isInArena(ptr) && classFor(newSize) >= numClasses)
+            return std::realloc(ptr, newSize);
+
+        void* moved = take(newSize);
+        if (moved != nullptr)
+        {
+            std::memcpy(moved, ptr, juce::jmin(oldSize, newSize));
+            release(ptr, oldSize);
+        }
+        return moved;
+    }
+
+    alignas(16) char arena[arenaSize];
+    size_t used = 0;
+    std::array<FreeBlock*, numClasses> freeBlocks {};
+};
+
+void closeSandbox(lua_State* L)
+{
+    if (L == nullptr)
+        return;
+    void* memory = nullptr;
+    lua_getallocf(L, &memory);
+    lua_close(L);
+    delete static_cast<ScriptMemory*>(memory);
+}
+
 lua_State* createSandbox(LuaEngine* engine, const char* code, size_t len, juce::String& err)
 {
     lua_State* L = luaL_newstate();
@@ -213,6 +315,8 @@ lua_State* createSandbox(LuaEngine* engine, const char* code, size_t len, juce::
         err = "out of memory";
         return nullptr;
     }
+    // Blocks made before this point came from malloc, which ScriptMemory recognises
+    lua_setallocf(L, &ScriptMemory::allocate, new ScriptMemory());
 
     static const luaL_Reg libs[] = {
         { "_G",            luaopen_base   },
@@ -226,6 +330,13 @@ lua_State* createSandbox(LuaEngine* engine, const char* code, size_t len, juce::
         luaL_requiref(L, lib->name, lib->func, 1);
         lua_pop(L, 1); // remove lib table from stack
     }
+
+    // Lua seeds math.random differently in every run. A fixed seed makes a project render the same way each time.
+    lua_getglobal(L, "math");
+    lua_getfield(L, -1, "randomseed");
+    lua_pushinteger(L, 1);
+    lua_call(L, 1, 0);
+    lua_pop(L, 1);
 
     // Expose common math functions directly to globals for DSP convenience
     lua_getglobal(L, "math");
@@ -271,8 +382,8 @@ lua_State* createSandbox(LuaEngine* engine, const char* code, size_t len, juce::
         lua_setglobal(L, *b);
     }
 
-    lua_pushcfunction(L, lf_rnd);
-    lua_setglobal(L, "rnd");
+    lua_pushlightuserdata(L, engine);
+    lua_pushcclosure(L, lf_rnd, 1);  lua_setglobal(L, "rnd");
 
     lua_pushlightuserdata(L, engine);
     lua_pushcclosure(L, lf_inL, 1);  lua_setglobal(L, "inL");
@@ -285,6 +396,16 @@ lua_State* createSandbox(LuaEngine* engine, const char* code, size_t len, juce::
     lua_pushlightuserdata(L, engine);
     lua_pushcclosure(L, lf_param, 1); lua_setglobal(L, "param");
 
+    // Create the per-block variables and some stack now rather than during the first note
+    for (const char* name : { "n", "sr", "vel", "age", "note" })
+    {
+        lua_pushnumber(L, 0);
+        lua_setglobal(L, name);
+    }
+    lua_pushboolean(L, 0);
+    lua_setglobal(L, "trig");
+    luaL_checkstack(L, 200, nullptr);
+
     lua_sethook(L, luaHook, LUA_MASKCOUNT, 4000000);
     int status = luaL_loadbuffer(L, code, len, "=f64pad");
     if (status == 0)
@@ -295,7 +416,7 @@ lua_State* createSandbox(LuaEngine* engine, const char* code, size_t len, juce::
     {
         const char* msg = lua_tostring(L, -1);
         err = msg != nullptr ? juce::String(msg) : "script compile error";
-        lua_close(L);
+        closeSandbox(L);
         return nullptr;
     }
     return L;
@@ -307,7 +428,7 @@ void LuaEngine::closeState(Slot& s)
 {
     if (s.L != nullptr)
     {
-        lua_close(s.L);
+        closeSandbox(s.L);
         s.L = nullptr;
     }
 }
@@ -317,31 +438,21 @@ void LuaEngine::setScript(int pad, const juce::String& code, bool enable)
     if (pad < 0 || pad >= kNumPads)
         return;
 
-    Slot& s = slots[(size_t) pad];
-    const juce::ScopedLock sl(s.lock);
-
-    if (! enable || code.trim().isEmpty())
-    {
-        closeState(s);
-        s.enabled = false;
-        s.error = {};
-        return;
-    }
-
+    // Compile before taking the lock, so the audio thread never waits for the compiler
     juce::String err;
-    lua_State* NL = createSandbox(this, code.toRawUTF8(), (size_t) code.getNumBytesAsUTF8(), err);
-    closeState(s);
-    if (NL != nullptr)
+    lua_State* next = nullptr;
+    if (enable && code.trim().isNotEmpty())
+        next = createSandbox(this, code.toRawUTF8(), (size_t) code.getNumBytesAsUTF8(), err);
+
+    Slot& s = slots[(size_t) pad];
     {
-        s.L = NL;
-        s.enabled = true;
-        s.error = {};
-    }
-    else
-    {
-        s.enabled = false;
+        const juce::ScopedLock sl(s.lock);
+        std::swap(s.L, next);
+        s.enabled = s.L != nullptr;
         s.error = err;
+        s.noiseSeed = 123456789u + (uint32_t) pad * 7919u;
     }
+    closeSandbox(next);
 }
 
 void LuaEngine::process(int pad, float* L, float* R, int n, double sr,
@@ -363,6 +474,7 @@ void LuaEngine::process(int pad, float* L, float* R, int n, double sr,
     ctx.trig = trig;
     ctx.note = note;
     ctx.params = &p;
+    ctx.noiseSeed = &s.noiseSeed;
     activeCtx = &ctx;
 
     lua_State* Ls = s.L;

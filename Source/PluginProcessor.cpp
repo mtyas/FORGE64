@@ -312,6 +312,16 @@ void Forge64Processor::prepareToPlay(double sr, int maxBlock)
     padTailHold.fill(0);
     dynamicSummingGain = 1.0f;
 
+    // Room for busy blocks, so the audio thread does not have to allocate
+    rawEvents.reserve(1024);
+    seqTriggers.reserve(1024);
+    for (auto& pads : noteMap) pads.reserve((size_t) kNumPads);
+    for (auto& events : padEvents) events.reserve(128);
+    {
+        const juce::SpinLock::ScopedLockType sl(auditionLock);
+        auditionQueue.reserve(256);
+    }
+
     busScratch.setSize(2 * kNumBuses, maxBlock, false, false, true);
     auxA.setSize(2, maxBlock, false, false, true);
     auxB.setSize(2, maxBlock, false, false, true);
@@ -410,8 +420,11 @@ void Forge64Processor::fillPadParams(int pad, PadParams& out, float modScale)
         auto* par = ptrs[(size_t) k];
         if (par == nullptr)
             return 0.f;
-        const float v = par->getValue() + modPtr->offsetFor(ids[(size_t) k]) * modScale;
-        return par->convertFrom0to1(clampRange(v, 0.f, 1.f));
+        const float v = clampRange(par->getValue() + modPtr->offsetFor(ids[(size_t) k]) * modScale, 0.f, 1.f);
+        auto& cached = padValueCache[(size_t) pad][(size_t) k];
+        if (v != cached.normalised)
+            cached = { v, par->convertFrom0to1(v) };
+        return cached.value;
     };
     auto getI = [&](int k) -> int { return (int) std::lround((double) getF(k)); };
 
@@ -722,7 +735,7 @@ void Forge64Processor::processBlock(juce::AudioBuffer<float>& buffer, juce::Midi
     }
 
     // 4.5) Process Step Sequencer
-    std::vector<StepSequencer::TriggerEvent> seqTriggers;
+    seqTriggers.clear();
     sequencer.process(n, bpm, playing, seqTriggers);
     for (const auto& st : seqTriggers)
     {
@@ -841,8 +854,8 @@ void Forge64Processor::processBlock(juce::AudioBuffer<float>& buffer, juce::Midi
             int pad;
             float priority;
         };
-        std::vector<TriggerCandidate> candidates;
-        candidates.reserve((size_t) totalNewPadHits);
+        std::array<TriggerCandidate, kNumPads> candidates;
+        int numCandidates = 0;
 
         for (int p = 0; p < kNumPads; ++p)
         {
@@ -863,17 +876,17 @@ void Forge64Processor::processBlock(juce::AudioBuffer<float>& buffer, juce::Midi
                 if (p < 16)      prio += 25.f; // Bank A: Kick, Snare, Hats, Toms, Cymbals
                 else if (p < 32) prio += 15.f; // Bank B: 909, Hardstyle, Claps
                 else if (p < 48) prio += 5.f;  // Bank C: World percussion
-                candidates.push_back({ p, prio });
+                candidates[(size_t) numCandidates++] = { p, prio };
             }
         }
 
-        std::sort(candidates.begin(), candidates.end(), [](const TriggerCandidate& a, const TriggerCandidate& b) {
+        std::sort(candidates.begin(), candidates.begin() + numCandidates, [](const TriggerCandidate& a, const TriggerCandidate& b) {
             return a.priority > b.priority;
         });
 
         std::array<bool, kNumPads> keepPad {};
         keepPad.fill(false);
-        const int keepCount = juce::jmin((int) candidates.size(), VoicePool::kMaxPolyphony);
+        const int keepCount = juce::jmin(numCandidates, VoicePool::kMaxPolyphony);
         for (int i = 0; i < keepCount; ++i)
             keepPad[(size_t) candidates[(size_t) i].pad] = true;
 
@@ -1084,19 +1097,33 @@ void Forge64Processor::processBlock(juce::AudioBuffer<float>& buffer, juce::Midi
             continue;
         }
 
-        bool isNewTrig = rt.isNewTrigger.exchange(false);
+        // Queue the heavy per-pad DSP (Lua script + insert chain) for parallel execution.
+        auto& job = padJobs[(size_t) numPadJobs++];
+        const int64_t blockStart = clockNow - n;
+        auto& lastHit = lastScriptHit[(size_t) p];
+        job.numHits = 0;
+        job.wasSounding = vActive;
+        job.previous = { (int) juce::jmax<int64_t>(-0x3fffffff, lastHit.time - blockStart), lastHit.vel, lastHit.note };
+
+        const bool flaggedTrigger = rt.isNewTrigger.exchange(false);
         for (const auto& ev : padEvents[(size_t) p])
         {
             if (! ev.ev.isOff)
             {
-                isNewTrig = true;
+                job.addHit({ ev.pos, ev.ev.vel, ev.ev.note });
                 rt.lastVel.store(ev.ev.vel);
                 rt.lastNote.store(ev.ev.note);
                 rt.lastHitStamp.store(clockNow);
             }
         }
-        if (isNewTrig)
+        if (flaggedTrigger && job.numHits == 0)
+            job.addHit({ 0, rt.lastVel.load(), rt.lastNote.load() });
+        if (job.numHits > 0)
+        {
+            const auto& hit = job.hits[(size_t) job.numHits - 1];
+            lastHit = { blockStart + hit.pos, hit.vel, hit.note };
             rt.lastHitStamp.store(clockNow);
+        }
 
         voices.renderPad(p, pL, pR, n, sr, pp, padEvents[(size_t) p]);
 
@@ -1108,22 +1135,11 @@ void Forge64Processor::processBlock(juce::AudioBuffer<float>& buffer, juce::Midi
             padTailHold[(size_t) p] = juce::jmin(padTailHold[(size_t) p], 4);
         }
 
-        // Queue the heavy per-pad DSP (Lua script + insert chain) for parallel execution.
-        auto& job = padJobs[(size_t) numPadJobs++];
         job.pad = p;
         job.pp = pp;
         job.lastTail = isLastTailBlock;
-        job.newTrig = isNewTrig;
         job.runLua = padIsSounding && padSourceUsesLua(pp.srcType, rt.scriptOn.load());
-        if (job.runLua)
-        {
-            const int64_t hit = rt.lastHitStamp.load();
-            job.age = juce::jmax(0.0, hit > 0 ? (double) (clockNow - hit) / sr : 0.0);
-            job.vel = rt.lastVel.load();
-            job.note = rt.lastNote.load();
-            // Chromatic mode: transpose by incoming MIDI note relative to base note
-            job.luaTuneOffset = ((pp.mode == 1) ? (float) (job.note - pp.mnote) : 0.f) + modPtr->offsetFor("v_pitch");
-        }
+        job.pitchMod = modPtr->offsetFor("v_pitch");
     }
 
     // 5b) Parallel: every queued pad is independent (own Lua VM, own PadChain, own buffer).
@@ -1259,10 +1275,24 @@ void Forge64Processor::runPadJob(void* self, int jobIndex)
 
     if (job.runLua)
     {
-        PadParams ppLua = job.pp;
-        ppLua.tune += job.luaTuneOffset;
-        proc.luaEngine.process(p, L, R, n, proc.jobSampleRate, job.vel, job.age, ppLua,
-                               job.newTrig, job.note);
+        // Run the script in parts, so that each hit starts exactly where its note is
+        const auto run = [&](int from, int to, const PadJob::Hit& hit, bool trigger)
+        {
+            if (to <= from)
+                return;
+            PadParams params = job.pp;
+            // Chromatic mode: transpose by incoming MIDI note relative to base note
+            params.tune += job.pitchMod + (params.mode == 1 ? (float) (hit.note - params.mnote) : 0.f);
+            const double age = (double) (from - hit.pos) / proc.jobSampleRate;
+            proc.luaEngine.process(p, L + from, R + from, to - from, proc.jobSampleRate, hit.vel, age,
+                                   params, trigger, hit.note);
+        };
+
+        const int firstHit = job.numHits > 0 ? job.hits[0].pos : n;
+        if (job.wasSounding || job.numHits == 0)
+            run(0, firstHit, job.previous, false);
+        for (int i = 0; i < job.numHits; ++i)
+            run(job.hits[(size_t) i].pos, i + 1 < job.numHits ? job.hits[(size_t) i + 1].pos : n, job.hits[(size_t) i], true);
     }
 
     proc.chains[(size_t) p].process(L, R, n, job.pp);

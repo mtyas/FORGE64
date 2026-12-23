@@ -188,14 +188,35 @@ private:
     {
         int pad = 0;
         bool runLua = false;
-        bool newTrig = false;
         bool lastTail = false;
-        float vel = 0.f;
-        double age = 0.0;
-        int note = 60;
-        float luaTuneOffset = 0.f;
         PadParams pp;
+
+        // Scripted pads: the hits in this block, and the note that was sounding before the first one
+        struct Hit
+        {
+            int pos = 0;
+            float vel = 0.f;
+            int note = 60;
+        };
+        std::array<Hit, 16> hits {};
+        int numHits = 0;
+        bool wasSounding = false;
+        Hit previous; // pos is negative: samples since that hit
+        float pitchMod = 0.f;
+
+        void addHit(const Hit& hit)
+        {
+            numHits = juce::jmin(numHits + 1, (int) hits.size());
+            hits[(size_t) numHits - 1] = hit;
+        }
     };
+    struct LastHit
+    {
+        int64_t time = 0;
+        float vel = 0.f;
+        int note = 60;
+    };
+    std::array<LastHit, kNumPads> lastScriptHit {};
     std::vector<float> padBuf;
     int padBufStride = 0;
     float* padBufL(int p) { return padBuf.data() + (size_t) p * 2 * (size_t) padBufStride; }
@@ -210,6 +231,11 @@ private:
     std::array<std::vector<int>, 128> noteMap;
     std::array<int, 17> chromMap {};
     std::vector<RawMidiEv> rawEvents;
+    std::vector<StepSequencer::TriggerEvent> seqTriggers;
+
+    // Converted parameter values, reused while neither the knob nor its modulation moves
+    struct CachedValue { float normalised = -1.f, value = 0.f; };
+    std::array<std::array<CachedValue, kNumPadParams>, kNumPads> padValueCache {};
 
     std::atomic<int64_t> clock { 0 };
     std::atomic<int> currentBank { 0 };

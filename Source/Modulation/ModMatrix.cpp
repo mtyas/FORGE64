@@ -86,6 +86,7 @@ void ModMatrix::prepare(double sr, int maxBlock)
     for (int s = 0; s < kNumSlots; ++s)
     {
         sources[(size_t) s]->prepare(sr, maxBlock);
+        sources[(size_t) s]->rnd.setSeed(1000 + s); // the same project renders the same way every time
         srcBuf[(size_t) s].assign((size_t) maxBlock, 0.f);
     }
 }
@@ -177,7 +178,10 @@ float ModMatrix::effectiveConnectionAmount(int slot, const std::string& dest, fl
 
 void ModMatrix::computeOffsets()
 {
-    destOffsets.clear();
+    if (anyOffsets)
+        for (auto& offset : destOffsets)
+            offset.second = 0.f;
+    anyOffsets = false;
     if (! cacheLive)
         return;
 
@@ -200,6 +204,7 @@ void ModMatrix::computeOffsets()
         else v = shapeCurve(v, c.curve);
         if (c.invert)
             v = -v;
+        anyOffsets = true;
         destOffsets[c.dest] += effectiveConnectionAmount(c.slot, c.dest, c.amount) * v;
     }
 }
@@ -229,6 +234,8 @@ float ModMatrix::displayOffsetFor(const std::string& dest) const
 
 float ModMatrix::offsetFor(const std::string& dest) const
 {
+    if (! anyOffsets)
+        return 0.f;
     auto it = destOffsets.find(dest);
     return it != destOffsets.end() ? it->second : 0.f;
 }

@@ -51,6 +51,7 @@ public:
         bool trig = false;
         int note = 60;
         const PadParams* params = nullptr;
+        uint32_t* noiseSeed = nullptr; // the pad's own rnd() sequence
     };
 
     Ctx* activeCtxGet() { return activeCtx; } // used by C closures
@@ -63,6 +64,7 @@ private:
         juce::String error;
 #if FORGE64_SCRIPTING
         lua_State* L = nullptr;
+        uint32_t noiseSeed = 123456789;
 #endif
     };
 

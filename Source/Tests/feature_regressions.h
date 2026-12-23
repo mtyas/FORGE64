@@ -84,6 +84,40 @@ static int testSequencerAndPerformanceFeatures()
     check(!legacyLfo.resetOnPad.load(), "older LFO states remain free running");
     triggerProc.reset();
 
+    // Every pad must start exactly where its note is, whatever makes its sound, and render the same way twice.
+    {
+        auto render = [](int pad, int noteOffset)
+        {
+            auto proc = std::make_unique<f64::Forge64Processor>();
+            proc->setPlayConfigDetails(0,2,48000.,1024); proc->prepareToPlay(48000.,1024);
+            juce::AudioBuffer<float> audio(2,1024); juce::MidiBuffer midi;
+            for (int block = 0; block < 4; ++block) proc->processBlock(audio,midi);
+            midi.addEvent(juce::MidiMessage::noteOn(1,36+pad,.8f),noteOffset);
+            std::vector<float> output;
+            for (int block = 0; block < 4; ++block)
+            {
+                proc->processBlock(audio,midi); midi.clear();
+                output.insert(output.end(),audio.getReadPointer(0),audio.getReadPointer(0)+1024);
+            }
+            return output;
+        };
+        auto firstSound = [](const std::vector<float>& output)
+        {
+            for (size_t i = 0; i < output.size(); ++i)
+                if (std::abs(output[i]) > 1.0e-6f) return (int) i;
+            return -1;
+        };
+        for (int pad = 0; pad < f64::kNumPads; pad += 5)
+        {
+            const auto atStart = render(pad,0), late = render(pad,700);
+            const int start = firstSound(atStart);
+            const auto name = juce::String(pad+1);
+            check(start >= 0, ("pad "+name+" makes sound").toRawUTF8());
+            check(std::abs(firstSound(late)-start-700) <= 2, ("pad "+name+" starts exactly at its note").toRawUTF8());
+            check(render(pad,0) == atStart, ("pad "+name+" renders the same way twice").toRawUTF8());
+        }
+    }
+
     juce::UndoManager undo;
     auto sequence = std::make_unique<f64::StepSequencer>();
     auto& seq = *sequence;
