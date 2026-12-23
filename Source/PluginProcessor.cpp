@@ -119,6 +119,9 @@ juce::AudioProcessorValueTreeState::ParameterLayout Forge64Processor::makeParams
         addF(id("vcfd"), n + "VCF Drive", { 0.f, 1.f, 0.001f },             0.f);
     }
 
+    // At the end, so that no other parameter moves in the host's list
+    params.push_back(std::make_unique<juce::AudioParameterBool>(juce::ParameterID { "seqfill", 1 }, "Sequencer Fill", false));
+
     return { params.begin(), params.end() };
 }
 
@@ -128,6 +131,7 @@ Forge64Processor::Forge64Processor()
       apvts(*this, &undoManager, "PARAMS", makeParams())
 {
     sequencer.bindUndoManager(&undoManager);
+    fillParam = apvts.getRawParameterValue("seqfill");
     xyLoopers[1].xDestination.store(3);
     xyLoopers[1].yDestination.store(4);
     for (auto& value : performanceValues) value.store(-1.f);
@@ -309,6 +313,8 @@ void Forge64Processor::prepareToPlay(double sr, int maxBlock)
     modPtr->prepare(sr, maxBlock);
     voices.prepare(sr, maxBlock);
     sequencer.prepare(sr);
+    audioCapture.prepare(sr);
+    playedNotes.ensureSize(16384);
     padTailHold.fill(0);
     dynamicSummingGain = 1.0f;
 
@@ -483,7 +489,8 @@ void Forge64Processor::processBlock(juce::AudioBuffer<float>& buffer, juce::Midi
 
     double bpm = 120.0;
     bool playing = false;
-    bool hostJustStarted = false;
+    bool hostJustStarted = false, hasHostPosition = false;
+    double hostPosition = 0.0;
     if (auto* ph = getPlayHead())
     {
         if (auto pos = ph->getPosition())
@@ -493,9 +500,11 @@ void Forge64Processor::processBlock(juce::AudioBuffer<float>& buffer, juce::Midi
             playing = pos->getIsPlaying();
             if (auto ppq = pos->getPpqPosition())
             {
-                if (*ppq < lastPpqPosition - 0.05) // DAW loop or rewind / seek back
+                if (std::abs(*ppq - lastPpqPosition) > 0.05) // DAW loop, or a jump to another place
                     hostJustStarted = true;
-                lastPpqPosition = *ppq;
+                hostPosition = *ppq;
+                hasHostPosition = true;
+                lastPpqPosition = *ppq + (playing ? n / getSampleRate() * bpm / 60.0 : 0.0);
             }
         }
     }
@@ -505,8 +514,22 @@ void Forge64Processor::processBlock(juce::AudioBuffer<float>& buffer, juce::Midi
     else if (! playing && wasHostPlaying)
         sequencer.resetPlayback();
 
-    if (hostJustStarted)
-        sequencer.resetPlayback();
+    if (hostJustStarted && playing)
+    {
+        if (hasHostPosition) sequencer.seek(hostPosition, bpm);
+        else sequencer.resetPlayback();
+    }
+    sequencer.setFill(fillParam->load() > 0.5f);
+
+    const bool sequencing = playing || sequencer.isInternalPlayingActive();
+    const double position = playing && hasHostPosition ? hostPosition : sequencer.getPositionInBeats();
+    playedNotes.clear();
+    auto notePlayed = [&](int note, float velocity, int sample)
+    {
+        note = clampRange(note, 0, 127);
+        playedNotes.addEvent(juce::MidiMessage::noteOn(1, note, (juce::uint8) clampRange((int) std::round(velocity * 127.f), 1, 127)), sample);
+        playedNotes.addEvent(juce::MidiMessage::noteOff(1, note), sample + 1);
+    };
 
     wasHostPlaying = playing;
     modPtr->setTempo(bpm, playing);
@@ -634,6 +657,7 @@ void Forge64Processor::processBlock(juce::AudioBuffer<float>& buffer, juce::Midi
                 rt.lastHitStamp.store(clockNow);
                 padEvents[(size_t) cp].push_back({ re.pos, { cp, re.vel, re.note, re.chan, false } });
                 sequencer.recordPadHit(cp, re.vel, re.pos, bpm, (float)(re.note - eff[(size_t)cp].mnote));
+                notePlayed(re.note, re.vel, re.pos);
                 retriggerEnvsForPad(cp, re.note, re.pos);
             }
             else
@@ -650,6 +674,7 @@ void Forge64Processor::processBlock(juce::AudioBuffer<float>& buffer, juce::Midi
                         rt.lastHitStamp.store(clockNow);
                         padEvents[(size_t) p].push_back({ re.pos, { p, re.vel, re.note, re.chan, false } });
                         sequencer.recordPadHit(p, re.vel, re.pos, bpm);
+                        notePlayed(re.note, re.vel, re.pos);
                         retriggerEnvsForPad(p, re.note, re.pos);
                     }
                 }
@@ -675,6 +700,7 @@ void Forge64Processor::processBlock(juce::AudioBuffer<float>& buffer, juce::Midi
             {
                 if (a.recordable) sequencer.recordPadHit(a.pad, a.vel, 0, bpm);
                 const int nte = eff[(size_t) a.pad].mnote;
+                notePlayed(nte, a.vel, 0);
                 padEvents[(size_t) a.pad].push_back({ 0, { a.pad, a.vel, nte, 1, false } });
                 retriggerEnvsForPad(a.pad, nte);
 
@@ -743,6 +769,9 @@ void Forge64Processor::processBlock(juce::AudioBuffer<float>& buffer, juce::Midi
         {
             padEvents[(size_t) st.pad].push_back({ st.pos, { st.pad, st.vel, 60, 1, false } });
             retriggerEnvsForPad(st.pad, 60, st.pos);
+            const auto& pad = eff[(size_t) st.pad];
+            const bool pitched = pad.mode == 1 && st.hasLocks && (st.lockMask & LOCK_FLAG_PITCH) != 0;
+            notePlayed(pad.mnote + (pitched ? (int) std::round(st.pitch) : 0), st.vel, st.pos);
 
             auto& rt = gridPtr->runtime(st.pad);
             rt.lastVel.store(st.vel);
@@ -1259,6 +1288,10 @@ void Forge64Processor::processBlock(juce::AudioBuffer<float>& buffer, juce::Midi
             buffer.addFrom(busOffset[0] + 1, 0, busScratch, b * 2 + 1, 0, n);
         }
     }
+
+    midiCapture.record(playedNotes, n, getSampleRate(), bpm, 4.0, sequencing, position);
+    if (totalCh >= 2)
+        audioCapture.record(buffer.getReadPointer(0), buffer.getReadPointer(1), n, bpm, 4.0, sequencing, position);
 }
 
 // ---------------------------------------------------------------------------

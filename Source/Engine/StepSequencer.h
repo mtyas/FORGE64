@@ -55,6 +55,48 @@ enum StepLockFlags : uint64_t
     LOCK_FLAG_SEND_D       = 1ULL << 13,
 };
 
+// When a step may play, counted in times round its track
+struct StepCondition
+{
+    enum { Always = 0, Fill, NotFill, First, NotFirst, firstRatio };
+
+    struct Ratio { int turn, of; };
+    static constexpr std::array<Ratio, 13> ratios { { { 1, 2 }, { 2, 2 }, { 1, 3 }, { 2, 3 }, { 3, 3 }, { 1, 4 }, { 2, 4 }, { 3, 4 }, { 4, 4 },
+                                                     { 1, 8 }, { 3, 8 }, { 5, 8 }, { 8, 8 } } };
+    static constexpr int count = firstRatio + (int) ratios.size();
+
+    static bool passes(int condition, int64_t loop, bool fill)
+    {
+        switch (condition)
+        {
+            case Fill:     return fill;
+            case NotFill:  return ! fill;
+            case First:    return loop == 0;
+            case NotFirst: return loop != 0;
+            default: break;
+        }
+        if (condition < firstRatio || condition >= count) return true;
+        const auto r = ratios[(size_t) (condition - firstRatio)];
+        return loop % r.of == r.turn - 1;
+    }
+
+    static juce::String shortName(int condition)
+    {
+        static const char* names[] { "", "FILL", "NO F", "1ST", "NOT1" };
+        if (condition < firstRatio) return names[juce::jlimit(0, (int) NotFirst, condition)];
+        const auto r = ratios[(size_t) juce::jmin(count - 1, condition) - firstRatio];
+        return juce::String(r.turn) + ":" + juce::String(r.of);
+    }
+
+    static juce::String longName(int condition)
+    {
+        static const char* names[] { "Every time", "Only during a fill", "Not during a fill", "Only the first time round", "Every time but the first" };
+        if (condition < firstRatio) return names[juce::jlimit(0, (int) NotFirst, condition)];
+        const auto r = ratios[(size_t) juce::jmin(count - 1, condition) - firstRatio];
+        return juce::String(r.turn) + ":" + juce::String(r.of) + "  (time " + juce::String(r.turn) + " of every " + juce::String(r.of) + ")";
+    }
+};
+
 struct StepData
 {
     bool operator==(const StepData&) const = default;
@@ -63,6 +105,7 @@ struct StepData
     int   padOverride = -1;       // -1 = use track default, 0..63 = override pad
     float probability = 1.0f;     // 0.0 .. 1.0
     int   ratchet = 1;            // 1..8 evenly spaced triggers
+    int   condition = StepCondition::Always;
     float microtiming = 0.0f;     // -0.5 .. +0.5 fraction of step
 
     // Parameter Locks (P-Locks)
@@ -120,6 +163,7 @@ struct StepData
         hasLocks = false;
         lockMask = 0;
         ratchet = 1;
+        condition = StepCondition::Always;
         microtiming = 0.0f;
         probability = 1.0f;
         pLockPitch = 0.0f;
@@ -265,6 +309,9 @@ public:
     void pasteTrack(int track);
     bool hasTrackClipboard() const { return trackClipboard != nullptr; }
     void setStepRatchet(int track, int step, int count);
+    void setStepCondition(int track, int step, int condition);
+    void setFill(bool on) { fillActive.store(on); }
+    bool isFill() const { return fillActive.load(); }
     void startPadRecording(int track, int patternIndex);
     void stopPadRecording();
     bool isPadRecording() const { return padRecording.load(); }
@@ -360,6 +407,10 @@ public:
 
     // Transport synchronization with DAW / UI
     void resetPlayback();
+    // Continues from a song position in quarter notes, as if it had played from the start
+    void seek(double beats, double bpm);
+    // Audio thread: position in quarter notes
+    double getPositionInBeats() const { return ((double) global16thCounter + clockAccumulator / samplesPer16th) * 0.25; }
 
     // Playhead tracking for UI
     int getTrackPlayhead(int trackIdx) const { return (trackIdx >= 0 && trackIdx < 8) ? trackStepIndices[(size_t) trackIdx].load() : 0; }
@@ -431,6 +482,9 @@ private:
 
     std::array<double, 8> trackSamplesRemaining {};
     std::array<int, 8> trackCurrentSteps {};
+    std::array<int64_t, 8> trackLoops {};
+    std::array<bool, 8> trackStarting {}; // no step has played yet, so nothing has looked ahead to this one
+    std::atomic<bool> fillActive { false };
 
     std::atomic<int> currentSongBlockIdx { 0 };
     int currentBlockRepeatsCount = 0;

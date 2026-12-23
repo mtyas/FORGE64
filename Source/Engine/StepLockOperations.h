@@ -4,7 +4,7 @@
 namespace f64 {
 
 // Order matches the sequencer's lock view buttons.
-enum class StepLockParameter { Velocity, Probability, Microtiming, Pitch, Decay, Drive, Level, Pan, Ratchet };
+enum class StepLockParameter { Velocity, Probability, Microtiming, Pitch, Decay, Drive, Level, Pan, Ratchet, Condition };
 
 inline void applyTrackLocks(TrackData& track, StepLockParameter parameter,
                             bool randomize, float amount, juce::Random& random)
@@ -24,6 +24,9 @@ inline void applyTrackLocks(TrackData& track, StepLockParameter parameter,
         };
         switch (parameter)
         {
+            case StepLockParameter::Condition:
+                step.condition = randomize && random.nextFloat() < amount ? random.nextInt(StepCondition::count) : (int) StepCondition::Always;
+                break;
             case StepLockParameter::Ratchet: step.ratchet = juce::jlimit(1, 8, (int)std::round(value(1.f, 1.f, 8.f))); break;
             case StepLockParameter::Velocity: step.velocity = value(defaults.velocity, 0.05f, 1.f); break;
             case StepLockParameter::Probability: step.probability = value(defaults.probability, 0.f, 1.f); break;

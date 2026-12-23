@@ -177,13 +177,55 @@ void StepSequencer::reset()
         trackSamplesRemaining[i] = 0.0;
         trackCurrentSteps[i] = 0;
         trackStepIndices[i].store(0);
+        trackLoops[i] = 0;
+        trackStarting[i] = true;
     }
     pendingTriggers.clear();
 }
 
 void StepSequencer::resetPlayback()
 {
+    std::lock_guard<std::mutex> lock(seqMutex);
     reset();
+}
+
+void StepSequencer::seek(double beats, double bpm)
+{
+    std::lock_guard<std::mutex> lock(seqMutex);
+    reset();
+    const double position = juce::jmax(0.0, beats) * 4.0;
+    samplesPer16th = (60.0 / juce::jmax(20.0, bpm)) * 0.25 * sampleRate;
+    global16thCounter = (int64_t) std::floor(position + 1.0e-6);
+    clockAccumulator = juce::jmax(0.0, position - (double) global16thCounter) * samplesPer16th;
+
+    int patternIndex = currentPatternIdx.load();
+    if (playMode.load() == MODE_SONG && ! songSequence.empty())
+    {
+        int64_t length = 0;
+        for (const auto& block : songSequence) length += juce::jmax(1, block.repeats);
+        int64_t bar = (global16thCounter / 16) % length;
+        int block = 0;
+        while (bar >= juce::jmax(1, songSequence[(size_t) block].repeats))
+            bar -= juce::jmax(1, songSequence[(size_t) block++].repeats);
+        currentSongBlockIdx.store(block);
+        currentBlockRepeatsCount = (int) bar;
+        currentPatternStep = (int) (global16thCounter % 16);
+        patternIndex = songSequence[(size_t) block].patternIndex;
+    }
+
+    const auto& pat = patterns[(size_t) clampRange(patternIndex, 0, 15)];
+    for (size_t i = 0; i < 8; ++i)
+    {
+        const auto& track = pat.tracks[i];
+        const double speed = juce::jlimit(0.125f, 8.0f, track.speedMultiplier > 0.05f ? track.speedMultiplier : 1.0f);
+        const auto length = (int64_t) juce::jmax(1, track.stepCount);
+        const double steps = position * speed;
+        const auto next = (int64_t) std::ceil(steps - 1.0e-6);
+        trackCurrentSteps[i] = (int) (next % length);
+        trackLoops[i] = next / length;
+        trackSamplesRemaining[i] = juce::jmax(0.0, ((double) next - steps) * samplesPer16th / speed);
+        trackStepIndices[i].store((int) (juce::jmax<int64_t>(0, next - 1) % length));
+    }
 }
 
 PatternData& StepSequencer::currentPattern()
@@ -349,6 +391,14 @@ void StepSequencer::setStepVelocity(int trackIdx, int stepIdx, float vel)
     std::lock_guard<std::mutex> lock(seqMutex);
     if (trackIdx >= 0 && trackIdx < 8 && stepIdx >= 0 && stepIdx < 64)
         currentPattern().tracks[(size_t) trackIdx].steps[(size_t) stepIdx].velocity = clampRange(vel, 0.05f, 1.0f);
+}
+
+void StepSequencer::setStepCondition(int trackIdx, int stepIdx, int condition)
+{
+    if (trackIdx < 0 || trackIdx >= 8 || stepIdx < 0 || stepIdx >= 64) return;
+    auto s = currentPattern().tracks[(size_t) trackIdx].steps[(size_t) stepIdx];
+    s.condition = juce::jlimit(0, StepCondition::count - 1, condition);
+    setStepData(trackIdx, stepIdx, s);
 }
 
 void StepSequencer::setStepProbability(int trackIdx, int stepIdx, float prob)
@@ -986,7 +1036,11 @@ void StepSequencer::process(int numSamples, double bpm, bool hostPlaying, std::v
                 trackStepIndices[(size_t) tIdx].store(stepIdx);
                 const auto& step = trk.steps[(size_t) stepIdx];
 
-                const bool shouldTriggerNow = isTrackAudible && step.active && (step.microtiming >= -0.001f || global16thCounter <= 1);
+                const auto loop = trackLoops[(size_t) tIdx];
+                const bool fill = fillActive.load();
+                const bool shouldTriggerNow = isTrackAudible && step.active && (step.microtiming >= -0.001f || trackStarting[(size_t) tIdx])
+                                              && StepCondition::passes(step.condition, loop, fill);
+                trackStarting[(size_t) tIdx] = false;
                 if (shouldTriggerNow)
                 {
                     if (step.probability >= 0.999f || rng.nextFloat() <= step.probability)
@@ -1001,7 +1055,8 @@ void StepSequencer::process(int numSamples, double bpm, bool hostPlaying, std::v
                 // Look-ahead for next step with negative microtiming (rushed hit)
                 const int nextStepIdx = juce::jlimit(0, 63, (stepIdx + 1) % len);
                 const auto& nextStep = trk.steps[(size_t) nextStepIdx];
-                if (isTrackAudible && nextStep.active && nextStep.microtiming < -0.001f)
+                const auto nextLoop = nextStepIdx <= stepIdx ? loop + 1 : loop;
+                if (isTrackAudible && nextStep.active && nextStep.microtiming < -0.001f && StepCondition::passes(nextStep.condition, nextLoop, fill))
                 {
                     if (nextStep.probability >= 0.999f || rng.nextFloat() <= nextStep.probability)
                     {
@@ -1013,6 +1068,7 @@ void StepSequencer::process(int numSamples, double bpm, bool hostPlaying, std::v
                 }
 
                 trackCurrentSteps[(size_t) tIdx] = nextStepIdx;
+                trackLoops[(size_t) tIdx] = nextLoop;
                 rem += stepLenSamples;
             }
 
@@ -1173,6 +1229,8 @@ static juce::ValueTree serializePatternRaw(const f64::PatternData& pat, int p)
                 sTree.setProperty("prob", step.probability, nullptr);
                 sTree.setProperty("ratch", step.ratchet, nullptr);
                 sTree.setProperty("mtime", step.microtiming, nullptr);
+                if (step.condition != StepCondition::Always)
+                    sTree.setProperty("cond", step.condition, nullptr);
                 if (step.hasLocks)
                 {
                     sTree.setProperty("hl", true, nullptr);
@@ -1260,6 +1318,7 @@ static void deserializePatternRaw(f64::PatternData& pat, const juce::ValueTree& 
                     step.probability = sTree.getProperty("prob", 1.0f);
                     step.ratchet = juce::jlimit(1, 8, (int)sTree.getProperty("ratch", 1));
                     step.microtiming = sTree.getProperty("mtime", 0.0f);
+                    step.condition = juce::jlimit(0, f64::StepCondition::count - 1, (int) sTree.getProperty("cond", 0));
                     step.hasLocks = sTree.getProperty("hl", false);
                     if (step.hasLocks)
                     {

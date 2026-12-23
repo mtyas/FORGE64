@@ -84,7 +84,7 @@ The top header bar provides instant access to global navigation and session util
   - `PAD GRID`: The 16-pad performance view with solo, mute, audition, and sample drop.
   - `PAD EDIT`: Focused deep-dive editor for sound design on the selected pad.
   - `MIX & FX`: Studio mixing console with 4 Aux Return racks and Master Bus processing.
-  - `SEQUENCER`: 8-track polyrhythmic step sequencer with 9 lock modes and song arranger.
+  - `SEQUENCER`: 8-track polyrhythmic step sequencer with 10 lock modes and song arranger.
   - `PERFORM`: Dual XY expression pads, macro controls, and roll/stutter buttons.
 - **Undo / Redo Icons (`↺` / `↻`)**: Comprehensive undo history stack for all parameter adjustments (`Ctrl+Z` / `Ctrl+Y`).
 - **MIDI Learn Button (`LEARN`)**: Click to arm. Touch any on-screen knob or slider, then move your hardware MIDI controller to pair instantly.
@@ -201,7 +201,7 @@ This creates continuously evolving polyrhythms and polymetric phase relationship
 ### Quick-Edit Lock Modes
 
 Right-click any lock mode button to open its menu. **Reset all locks to default** clears only that variable across the selected track, including hidden steps. **Random locks** offers 10%, 25%, 50%, 75%, or 100% randomness for every step within the track length. Lower amounts keep values closer to their defaults. Neither action changes which steps are active, and both support Undo.
-The lock row provides 9 color-coded edit buttons. Selecting a mode changes the step controls to edit that parameter. Drag vertically or scroll to adjust a step. Undo/Redo restores sequencer edits, including track settings, copied steps, locks and song blocks; a drag is one action. Right-click a track name in either sequencer view to copy or paste that complete track, including all 64 steps and its settings.
+The lock row provides 10 color-coded edit buttons. Selecting a mode changes the step controls to edit that parameter. Drag vertically or scroll to adjust a step. Undo/Redo restores sequencer edits, including track settings, copied steps, locks and song blocks; a drag is one action. Right-click a track name in either sequencer view to copy or paste that complete track, including all 64 steps and its settings.
 
 | Button | Mode | Color Code | Description | Range |
 | :--- | :--- | :--- | :--- | :--- |
@@ -214,6 +214,18 @@ The lock row provides 9 color-coded edit buttons. Selecting a mode changes the s
 | **LEVEL** | Pad Level | Coral (`#EF476F`) | Gain trim | 0% to 100% |
 | **PAN** | Stereo Pan | Cyan (`#48CAE4`) | Stereo placement | 100% L to 100% R |
 | **RATCH** | Ratchet | Cyan | Evenly spaced triggers within one step | 1 to 8 |
+| **COND** | Condition | Blue | When the step plays, counted in times round its track | See below |
+
+### Step Conditions & Fills
+Set a condition with the **COND** lane, or in the step menu (right-click a step):
+- **1:2, 2:2, 1:4 ...**: `2:4` plays on the second of every four times round the track.
+- **First time round / Every time but the first**: counted from where the song starts.
+- **During a fill / Not during a fill**: follows the **FILL** button. Automate `Sequencer Fill` to use fills in a song.
+
+Conditions work together with probability, and count each track's own length.
+
+### Dragging Out MIDI & Audio
+FORGE64 always remembers what it has just played. Drag **DRAG MIDI** or **DRAG AUDIO** into your DAW to drop the last bars as a clip. Click a tile to choose 1, 2, 4, 8 or 16 bars, or to save a file. MIDI notes use each pad's own note number. Audio is the main output, as 24-bit WAV.
 
 ### Deep Parameter Locks (P-Locks)
 Hold `Ctrl` and click any step in the sequencer to enter **P-Lock Mode**:
@@ -225,6 +237,7 @@ Hold `Ctrl` and click any step in the sequencer to enter **P-Lock Mode**:
 Click `PATTERN MODE` to switch into `SONG MODE`:
 - Arrange full songs by queuing pattern blocks with independent repeat counters.
 - Supports intro, verse, chorus, bridge, and drop arrangements without touching your DAW's linear timeline.
+- Playback follows the DAW's song position. Start anywhere, and every track and song block is where it would have been when playing from the top.
 
 ### Collapsible Sequencer Drawer
 Located at the bottom of the plugin window, the **Sequencer Drawer** can be expanded at any time using `[^] SEQUENCER DRAWER`, allowing you to program beats while staying on the Pad Grid, Pad Editor, or Mix & FX pages!

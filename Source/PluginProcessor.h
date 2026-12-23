@@ -9,6 +9,7 @@
 #include "Engine/GlobalFX.h"
 #include "Engine/AuxBusManager.h"
 #include "Engine/MidiLearn.h"
+#include "Engine/AudioCapture.h"
 #include "Engine/StepSequencer.h"
 #include "Modulation/ModMatrix.h"
 #include "Scripting/LuaEngine.h"
@@ -89,6 +90,10 @@ public:
         }
     }
     void allNotesOff() { voices.allNotesOff(); }
+
+    // What was just played, to drag into the DAW
+    MidiCapture::Clip getPlayedMidi(int bars) const { return MidiCapture::withEvenHits(midiCapture.getLastBars(bars), [](int note) { return note; }); }
+    const AudioCapture& getPlayedAudio() const { return audioCapture; }
     int getLastTriggeredPad() const { return lastTriggeredPad.load(); }
     uint64_t getPadTriggerSerial() const { return padTriggerSerial.load(); }
 
@@ -222,6 +227,11 @@ private:
     float* padBufL(int p) { return padBuf.data() + (size_t) p * 2 * (size_t) padBufStride; }
     float* padBufR(int p) { return padBufL(p) + padBufStride; }
     std::array<PadJob, kNumPads> padJobs {};
+    juce::MidiBuffer playedNotes; // every pad hit of the block, for the capture
+    MidiCapture midiCapture;
+    AudioCapture audioCapture;
+    std::atomic<float>* fillParam = nullptr;
+
     int numPadJobs = 0;
     int jobBlockSize = 0;
     double jobSampleRate = 48000.0;

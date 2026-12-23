@@ -20,6 +20,14 @@
 
 ## 🥁 Sonic Punch & Overview
 
+### New since v0.95
+
+- **Step conditions.** The new **COND** lane plays a step on, say, the second of every four times round, only the first time, or only during a fill.
+- **Fills.** Press **FILL**, or automate `Sequencer Fill`.
+- **Drag MIDI and audio** from the sequencer page straight into your DAW: the last 1 to 16 bars, on the beat.
+- **Follows the song position.** Start playback anywhere and the patterns line up. Before, they always began at step 1.
+- Fixed: a second step with early microtiming played twice in the first bar.
+
 ### New in v0.95
 
 - Loaded bank pads show their own named Lua DSP preset and retain their personal scripts.
