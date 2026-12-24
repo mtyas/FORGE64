@@ -353,6 +353,14 @@ private:
         duck.addSubMenu("Amount", amount);
         duck.addSubMenu("Release", release);
         menu.addSubMenu("Duck", duck, true, nullptr, runtime.duckBy.load() > 0);
+        juce::PopupMenu bend;
+        const auto* mode1 = owner.proc().getAPVTS().getRawParameterValue(padParamId(pad, "pmode"));
+        const bool chromatic = mode1 != nullptr && mode1->load() > 0.5f;
+        for (const int semitones : { 0, 2, 3, 5, 7, 12, 24, 48 })
+            bend.addItem(300 + semitones, semitones == 0 ? juce::String("Off") : juce::String(semitones) + " semitones", true, runtime.bendRange.load() == semitones);
+        bend.addSeparator();
+        bend.addItem(350, "MPE: every key bends and swells on its own (channels 2-16)", true, runtime.mpe.load());
+        menu.addSubMenu(chromatic ? "Pitch Wheel" : "Pitch Wheel (set MODE to Chromatic first)", bend, chromatic, nullptr, chromatic && runtime.bendRange.load() > 0);
         menu.addItem(7, "Slice Sample Across Pads...", layers > 0);
         menu.addItem(2, "Clear Sample");
         menu.addItem(3, "Clear Pad (keeps params)");
@@ -395,6 +403,15 @@ private:
                 cell.owner.proc().grid().padState(cell.pad).setProperty("duckAmount", 0.25 * (result - 199), nullptr);
             else if (result >= 210 && result < 214)
                 cell.owner.proc().grid().padState(cell.pad).setProperty("duckRelease", 0.1 * (1 << (result - 210)), nullptr);
+            else if (result >= 300 && result <= 348)
+                cell.owner.proc().grid().padState(cell.pad).setProperty("bendRange", result - 300, nullptr);
+            else if (result == 350)
+            {
+                auto pad = cell.owner.proc().grid().padState(cell.pad);
+                const bool on = ! bool(pad.getProperty("mpe", false));
+                pad.setProperty("mpe", on, nullptr);
+                pad.setProperty("bendRange", on ? 48 : 2, nullptr); // what MPE controllers send, and what keyboards do
+            }
             else if (result == 33)
                 cell.owner.proc().grid().clearLayers(cell.pad);
             else if (result == 2)

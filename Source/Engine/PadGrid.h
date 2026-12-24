@@ -32,6 +32,10 @@ struct PadRuntime
     std::atomic<float>   duckRelease { 0.2f };  // seconds until it is back
     std::atomic<bool>    isSolo   { false };
 
+    // Chromatic pads
+    std::atomic<int>     bendRange { 0 };       // semitones that the pitch wheel bends, 0 = off
+    std::atomic<bool>    mpe       { false };   // one MIDI channel per key: each note bends and swells on its own
+
     // Sampler boundaries & playback modes
     std::atomic<float>   sampleStart { 0.f };
     std::atomic<float>   sampleEnd   { 1.f };

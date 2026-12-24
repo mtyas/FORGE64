@@ -111,6 +111,9 @@ void VoicePool::applyEvent(const VoiceEvent& e, double sr, const PadParams& pp, 
     int samePadCount = 0;
     int oldestSamePadIdx = -1;
     uint64_t oldestSameTick = UINT64_MAX;
+    int sameNoteCount = 0;
+    int oldestSameNoteIdx = -1;
+    uint64_t oldestSameNoteTick = UINT64_MAX;
     Voice* freeSlot = nullptr;
 
     for (int i = 0; i < kMaxVoices; ++i)
@@ -132,14 +135,29 @@ void VoicePool::applyEvent(const VoiceEvent& e, double sr, const PadParams& pp, 
                 oldestSameTick = v.tick;
                 oldestSamePadIdx = i;
             }
+            if (v.note == e.note)
+            {
+                ++sameNoteCount;
+                if (v.tick < oldestSameNoteTick)
+                {
+                    oldestSameNoteTick = v.tick;
+                    oldestSameNoteIdx = i;
+                }
+            }
         }
     }
 
     // 1. Per-pad polyphony cap: A single drum pad should not hold more than 2 voices.
     // If retriggering the same pad while 2 voices are already ringing, smoothly steal the oldest hit of this pad.
-    if (samePadCount >= 2 && oldestSamePadIdx >= 0)
+    // A chromatic pad plays chords: there it is 2 of the same note, and 8 in all.
+    int stealFromPad = -1;
+    if (pp.mode == 1)
+        stealFromPad = sameNoteCount >= 2 ? oldestSameNoteIdx : samePadCount >= 8 ? oldestSamePadIdx : -1;
+    else if (samePadCount >= 2)
+        stealFromPad = oldestSamePadIdx;
+    if (stealFromPad >= 0)
     {
-        auto& v = voices[oldestSamePadIdx];
+        auto& v = voices[stealFromPad];
         if (v.env > 0.005f)
             killVoice(v, sr, 2.5f);
         else
@@ -291,6 +309,7 @@ void VoicePool::applyEvent(const VoiceEvent& e, double sr, const PadParams& pp, 
     t->fadeStep = 0.f;
     t->choked = false;
     t->sustain = (pp.mode == 1) && smp != nullptr;
+    t->freshBend = true;
     t->tick = tickCounter++;
     activeMask |= (1ull << pad);
 
@@ -321,7 +340,7 @@ void VoicePool::renderSegment(Voice& v, float* L, float* R, int from, int to,
     if (mod != nullptr)
         mod->renderVoice(v.voiceId, vm, sampleEnvelope ? 1 : n);
 
-    const double pitchSt = (double) pp.tune + (double) vm.pitch
+    const double pitchSt = (double) pp.tune + (double) vm.pitch + (double) v.bend
         + (pp.mode == 1 ? (double) (v.note - pp.mnote) : 0.0);
     double rate = v.baseRate * std::pow(2.0, clampRange(pitchSt, -60.0, 60.0) / 12.0);
 
@@ -339,7 +358,7 @@ void VoicePool::renderSegment(Voice& v, float* L, float* R, int from, int to,
     const float relCoef = std::exp(-1.f / (relSec * (float) sr));
     const float rawDecCoef = std::exp(-1.f / (juce::jmax(0.005f, pp.decay) * (float) sr));
     const float drumAtkCoef = 1.f - std::exp(-1.f / (0.0015f * (float) sr));
-    float ampMod = juce::jmax(0.f, 1.f + vm.amp);
+    float ampMod = juce::jmax(0.f, 1.f + vm.amp) * v.swell;
     const bool isLuaSynth = padSourceUsesLua(pp.srcType, grid != nullptr && grid->runtime(v.pad).scriptOn.load());
     const float drumRelSec = isLuaSynth ? juce::jmax(0.12f, pp.decay * 1.8f)
                                         : juce::jmax(0.005f, pp.decay);
@@ -361,12 +380,12 @@ void VoicePool::renderSegment(Voice& v, float* L, float* R, int from, int to,
         if (sampleEnvelope && i != from)
         {
             mod->renderVoice(v.voiceId, vm, 1);
-            const double pitch = pp.tune + vm.pitch + (pp.mode == 1 ? v.note - pp.mnote : 0);
+            const double pitch = pp.tune + vm.pitch + v.bend + (pp.mode == 1 ? v.note - pp.mnote : 0);
             rate = v.baseRate * std::pow(2.0, clampRange(pitch, -60.0, 60.0) / 12.0);
             const float pan = clampRange(pp.pan + vm.pan, -1.f, 1.f);
             gainL = std::cos((pan + 1.f) * 0.25f * juce::MathConstants<float>::pi);
             gainR = std::sin((pan + 1.f) * 0.25f * juce::MathConstants<float>::pi);
-            ampMod = juce::jmax(0.f, 1.f + vm.amp);
+            ampMod = juce::jmax(0.f, 1.f + vm.amp) * v.swell;
         }
         if (v.srcType == SRC_SAMPLE)
         {
@@ -566,6 +585,54 @@ void VoicePool::renderSegment(Voice& v, float* L, float* R, int from, int to,
     }
 }
 
+// Chromatic pads that follow the player's hand render in short steps, so that bends are smooth
+void VoicePool::renderVoices(int pad, float* L, float* R, int from, int to, double sr, const PadParams& pp)
+{
+    const auto& rt = grid->runtime(pad);
+    const bool mpe = rt.mpe.load();
+    const float range = (float) rt.bendRange.load();
+    if (pp.mode != 1 || expression == nullptr || (range <= 0.f && ! mpe))
+    {
+        for (auto& v : voices)
+            if (v.active && v.pad == pad)
+            {
+                v.bend = 0.f;
+                v.swell = 1.f;
+                renderSegment(v, L, R, from, to, sr, pp);
+            }
+        return;
+    }
+
+    auto state = expression->start;
+    size_t next = 0;
+    constexpr int step = 32;
+    for (int at = from; at < to; at += step)
+    {
+        const auto& events = expression->events;
+        for (; next < events.size() && events[next].pos <= at; ++next)
+        {
+            state.bend[(size_t) events[next].chan] = events[next].bend;
+            state.pressure[(size_t) events[next].chan] = events[next].pressure;
+        }
+        const int end = juce::jmin(to, at + step);
+        const float follow = 1.f - std::exp(-(float) (end - at) / (0.003f * (float) sr));
+        for (auto& v : voices)
+        {
+            if (! v.active || v.pad != pad)
+                continue;
+            const size_t chan = (size_t) clampRange(mpe || pp.mchan == 0 ? v.chan : pp.mchan, 1, 16);
+            const float bend = mpe ? (chan > 1 ? state.bend[chan] * range : 0.f) + state.bend[1] * kMpeMasterRange
+                                   : state.bend[chan] * range;
+            const float swell = mpe && chan > 1 ? 1.f + state.pressure[chan] : 1.f;
+            const float amount = v.freshBend ? 1.f : follow;
+            v.freshBend = false;
+            v.bend += (bend - v.bend) * amount;
+            v.swell += (swell - v.swell) * amount;
+            renderSegment(v, L, R, at, end, sr, pp);
+        }
+    }
+}
+
 bool VoicePool::renderPad(int pad, float* L, float* R, int n, double sr,
                           const PadParams& pp, const std::vector<TimedEvent>& events)
 {
@@ -584,12 +651,8 @@ bool VoicePool::renderPad(int pad, float* L, float* R, int n, double sr,
 
         if (padActive(pad))
         {
-            for (auto& v : voices)
-                if (v.active && v.pad == pad)
-                {
-                    renderSegment(v, L, R, cursor, next, sr, pp);
-                    any = true;
-                }
+            any = true;
+            renderVoices(pad, L, R, cursor, next, sr, pp);
         }
         cursor = next;
     }

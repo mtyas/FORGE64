@@ -186,6 +186,8 @@ private:
     std::vector<float> scratchL, scratchR;
     std::array<std::vector<VoicePool::TimedEvent>, kNumPads> padEvents;
     std::array<int, kNumPads> padTailHold {};
+    VoicePool::ChannelState channels;       // pitch wheel and pressure now
+    VoicePool::Expression expression;       // and through this block
 
     // The last two hits of every pad, on the running clock, for the pads that duck to them
     struct DuckHits { int64_t last = -(int64_t (1) << 40), previous = -(int64_t (1) << 40); };
@@ -207,6 +209,7 @@ private:
             int pos = 0;
             float vel = 0.f;
             int note = 60;
+            int chan = 1;
         };
         std::array<Hit, 16> hits {};
         int numHits = 0;
@@ -225,6 +228,7 @@ private:
         int64_t time = 0;
         float vel = 0.f;
         int note = 60;
+        int chan = 1;
     };
     std::array<LastHit, kNumPads> lastScriptHit {};
     std::vector<float> padBuf;

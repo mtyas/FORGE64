@@ -79,6 +79,8 @@ juce::ValueTree PadGrid::makeDefaultTree()
         p.setProperty("duckBy", 0, nullptr);
         p.setProperty("duckAmount", 0.75, nullptr);
         p.setProperty("duckRelease", 0.2, nullptr);
+        p.setProperty("bendRange", 0, nullptr);
+        p.setProperty("mpe", false, nullptr);
         p.setProperty("mute", false, nullptr);
         p.setProperty("solo", false, nullptr);
         t.appendChild(p, nullptr);
@@ -199,6 +201,8 @@ void PadGrid::syncAtomics(int pad)
     rt[(size_t) pad].duckBy      = juce::jlimit(0, kNumPads, (int) st.getProperty("duckBy", 0));
     rt[(size_t) pad].duckAmount  = juce::jlimit(0.f, 1.f, (float) (double) st.getProperty("duckAmount", 0.75));
     rt[(size_t) pad].duckRelease = juce::jlimit(0.02f, 2.f, (float) (double) st.getProperty("duckRelease", 0.2));
+    rt[(size_t) pad].bendRange   = juce::jlimit(0, 48, (int) st.getProperty("bendRange", 0));
+    rt[(size_t) pad].mpe         = bool(st.getProperty("mpe", false));
     rt[(size_t) pad].layerMode   = (int) st.getProperty("layerMode", 0);
     rt[(size_t) pad].isMuted     = bool(st.getProperty("mute", false));
     rt[(size_t) pad].isSolo      = bool(st.getProperty("solo", false));

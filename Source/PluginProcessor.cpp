@@ -320,6 +320,10 @@ void Forge64Processor::prepareToPlay(double sr, int maxBlock)
 
     // Room for busy blocks, so the audio thread does not have to allocate
     rawEvents.reserve(1024);
+    expression.events.reserve(1024);
+    expression.events.clear();
+    channels = {};
+    voices.setExpression(&expression);
     seqTriggers.reserve(1024);
     for (auto& pads : noteMap) pads.reserve((size_t) kNumPads);
     for (auto& events : padEvents) events.reserve(128);
@@ -557,10 +561,25 @@ void Forge64Processor::processBlock(juce::AudioBuffer<float>& buffer, juce::Midi
 
     // 1) Latch MIDI modulation sources and collect timed note events.
     rawEvents.clear();
+    expression.start = channels;
+    expression.events.clear();
     for (const auto& meta : midi)
     {
         const auto& m = meta.getMessage();
         modPtr->handleMidiMessage(m);
+
+        if (m.isPitchWheel() || m.isChannelPressure() || (m.isController() && m.getControllerNumber() == 121))
+        {
+            const auto c = (size_t) clampRange(m.getChannel(), 1, 16);
+            if (m.isPitchWheel())
+                channels.bend[c] = (float) (m.getPitchWheelValue() - 8192) / (m.getPitchWheelValue() >= 8192 ? 8191.f : 8192.f);
+            else if (m.isChannelPressure())
+                channels.pressure[c] = (float) m.getChannelPressureValue() / 127.f;
+            else
+                channels.bend[c] = channels.pressure[c] = 0.f; // Reset All Controllers
+            if (expression.events.size() < expression.events.capacity())
+                expression.events.push_back({ clampRange(meta.samplePosition, 0, n - 1), (int) c, channels.bend[c], channels.pressure[c] });
+        }
 
         if (m.isController())
         {
@@ -638,6 +657,12 @@ void Forge64Processor::processBlock(juce::AudioBuffer<float>& buffer, juce::Midi
         else if (e.mchan > 0)
             chromMap[(size_t) e.mchan] = p;
     }
+    // An MPE pad takes channels 2 to 16, except those that other pads have to themselves
+    for (int p = 0; p < kNumPads; ++p)
+        if (eff[(size_t) p].mode == 1 && gridPtr->runtime(p).mpe.load())
+            for (size_t c = 2; c <= 16; ++c)
+                if (chromMap[c] < 0)
+                    chromMap[c] = p;
 
     for (int p = 0; p < kNumPads; ++p)
         padEvents[(size_t) p].clear();
@@ -685,7 +710,7 @@ void Forge64Processor::processBlock(juce::AudioBuffer<float>& buffer, juce::Midi
             for (int p = 0; p < kNumPads; ++p)
             {
                 const auto& e = eff[(size_t) p];
-                if ((e.mode == 1 || e.srcType == SRC_SAMPLE) && (e.mchan == 0 || e.mchan == re.chan))
+                if ((e.mode == 1 || e.srcType == SRC_SAMPLE) && (e.mchan == 0 || e.mchan == re.chan || (e.mode == 1 && gridPtr->runtime(p).mpe.load())))
                     padEvents[(size_t) p].push_back({ re.pos, { p, 0.f, re.note, re.chan, true } });
             }
         }
@@ -1132,14 +1157,14 @@ void Forge64Processor::processBlock(juce::AudioBuffer<float>& buffer, juce::Midi
         auto& lastHit = lastScriptHit[(size_t) p];
         job.numHits = 0;
         job.wasSounding = vActive;
-        job.previous = { (int) juce::jmax<int64_t>(-0x3fffffff, lastHit.time - blockStart), lastHit.vel, lastHit.note };
+        job.previous = { (int) juce::jmax<int64_t>(-0x3fffffff, lastHit.time - blockStart), lastHit.vel, lastHit.note, lastHit.chan };
 
         const bool flaggedTrigger = rt.isNewTrigger.exchange(false);
         for (const auto& ev : padEvents[(size_t) p])
         {
             if (! ev.ev.isOff)
             {
-                job.addHit({ ev.pos, ev.ev.vel, ev.ev.note });
+                job.addHit({ ev.pos, ev.ev.vel, ev.ev.note, ev.ev.chan });
                 rt.lastVel.store(ev.ev.vel);
                 rt.lastNote.store(ev.ev.note);
                 rt.lastHitStamp.store(clockNow);
@@ -1150,7 +1175,7 @@ void Forge64Processor::processBlock(juce::AudioBuffer<float>& buffer, juce::Midi
         if (job.numHits > 0)
         {
             const auto& hit = job.hits[(size_t) job.numHits - 1];
-            lastHit = { blockStart + hit.pos, hit.vel, hit.note };
+            lastHit = { blockStart + hit.pos, hit.vel, hit.note, hit.chan };
             rt.lastHitStamp.store(clockNow);
         }
 
@@ -1169,6 +1194,13 @@ void Forge64Processor::processBlock(juce::AudioBuffer<float>& buffer, juce::Midi
         job.lastTail = isLastTailBlock;
         job.runLua = padIsSounding && padSourceUsesLua(pp.srcType, rt.scriptOn.load());
         job.pitchMod = modPtr->offsetFor("v_pitch");
+        if (pp.mode == 1 && job.runLua) // a script plays one note at a time: the last one bends it
+        {
+            const auto c = (size_t) clampRange(rt.mpe.load() || pp.mchan == 0 ? lastHit.chan : pp.mchan, 1, 16);
+            const float range = (float) rt.bendRange.load();
+            job.pitchMod += rt.mpe.load() ? (c > 1 ? channels.bend[c] * range : 0.f) + channels.bend[1] * VoicePool::kMpeMasterRange
+                                          : channels.bend[c] * range;
+        }
     }
 
     // 5b) Parallel: every queued pad is independent (own Lua VM, own PadChain, own buffer).
