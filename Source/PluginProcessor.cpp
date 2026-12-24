@@ -3,6 +3,7 @@
 #include "Scripting/ScriptPresetManager.h"
 #include "Presets/SequencePresetManager.h"
 #include <cmath>
+#include <algorithm>
 
 namespace f64 {
 
@@ -1157,7 +1158,7 @@ void Forge64Processor::processBlock(juce::AudioBuffer<float>& buffer, juce::Midi
         auto& lastHit = lastScriptHit[(size_t) p];
         job.numHits = 0;
         job.wasSounding = vActive;
-        job.previous = { (int) juce::jmax<int64_t>(-0x3fffffff, lastHit.time - blockStart), lastHit.vel, lastHit.note, lastHit.chan };
+        job.previous = { (int) std::max<int64_t>(-0x3fffffff, lastHit.time - blockStart), lastHit.vel, lastHit.note, lastHit.chan };
 
         const bool flaggedTrigger = rt.isNewTrigger.exchange(false);
         for (const auto& ev : padEvents[(size_t) p])

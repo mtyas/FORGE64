@@ -1,5 +1,6 @@
 #include "StepSequencer.h"
 #include <cmath>
+#include <algorithm>
 
 namespace f64 {
 
@@ -224,7 +225,7 @@ void StepSequencer::seek(double beats, double bpm)
         trackCurrentSteps[i] = (int) (next % length);
         trackLoops[i] = next / length;
         trackSamplesRemaining[i] = juce::jmax(0.0, ((double) next - steps) * samplesPer16th / speed);
-        trackStepIndices[i].store((int) (juce::jmax<int64_t>(0, next - 1) % length));
+        trackStepIndices[i].store((int) (std::max<int64_t>(0, next - 1) % length));
     }
 }
 

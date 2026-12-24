@@ -1,6 +1,7 @@
 #pragma once
 
 #include "MidiCapture.h"
+#include <algorithm>
 
 /** Always remembers the sound that was last played, so the last bars can be kept as audio.
     The audio thread writes without locks or allocations; the window reads. */
@@ -76,7 +77,7 @@ public:
             end += static_cast<juce::int64>(std::llround(barLength));
         const auto length = static_cast<juce::int64>(std::llround(barLength * bars));
         const auto begin = end - length;
-        const auto oldest = juce::jmax<juce::int64>(0, now - size + static_cast<juce::int64>(sampleRate * 0.25));
+        const auto oldest = std::max<juce::int64>(0, now - size + static_cast<juce::int64>(sampleRate * 0.25));
 
         clip.left.assign(static_cast<size_t>(length), 0.0f);
         clip.right.assign(static_cast<size_t>(length), 0.0f);
