@@ -3,13 +3,14 @@
 #include "../PluginProcessor.h"
 #include "../Presets/SequencePresetManager.h"
 #include "../Engine/StepLockOperations.h"
+#include "../Engine/ValueText.h"
 
 namespace f64 {
 
 // ---------------------------------------------------------------------------
 // StepButton
 // ---------------------------------------------------------------------------
-class SequencerPage::StepButton : public juce::Component
+class SequencerPage::StepButton : public juce::Component, public juce::TooltipClient
 {
 public:
     StepButton(SequencerPage& owner_, int trackIdx_, int stepIdx_)
@@ -32,359 +33,125 @@ public:
         const bool isInRange = (stepIdx < trk.stepCount);
         const auto& s = trk.steps[(size_t) stepIdx];
 
-        auto r = getLocalBounds().toFloat().reduced(1.5f);
-
+        const auto r = getLocalBounds().toFloat().reduced(1.f);
         if (! isInRange)
         {
-            // Dimmed out of track polymetric length
-            g.setColour(ui::bg().darker(0.3f));
-            g.fillRoundedRectangle(r, 3.f);
-            g.setColour(ui::line().withAlpha(0.2f));
-            g.drawRoundedRectangle(r, 3.f, 1.f);
+            // Beyond the track's length
+            g.setColour(ui::line().withAlpha(0.35f));
+            g.drawRoundedRectangle(r.reduced(0.5f), 3.f, 1.f);
             return;
         }
 
-        const bool isCurStep = (owner.seq.isPlaying() && owner.seq.getTrackPlayhead(trackIdx) == stepIdx);
+        const bool playing = owner.seq.isPlaying() && owner.seq.getTrackPlayhead(trackIdx) == stepIdx;
+        g.setColour(stepIdx % 4 == 0 ? ui::panelHover() : ui::panelHi().interpolatedWith(ui::panel(), 0.35f));
+        g.fillRoundedRectangle(r, 3.f);
 
         if (s.active)
         {
-            g.setColour(ui::panel());
+            // What the chosen view shows: a bar from the bottom, or one that grows from the middle
+            using P = SequencerPage;
+            const auto percent = [](float v) { return juce::String(juce::roundToInt(v * 100.f)) + "%"; };
+            const auto plus = [](int v) { return (v > 0 ? "+" : "") + juce::String(v); };
+            float amount = 1.f;       // 0..1, or -1..1 for a two-sided one
+            bool twoSided = false, sideways = false;
+            juce::String text;
+            switch (owner.getLockViewMode())
+            {
+                case P::LOCK_VIEW_PROBABILITY: amount = s.probability; text = percent(s.probability); break;
+                case P::LOCK_VIEW_MICROTIMING: amount = s.microtiming * 2.f; twoSided = true; text = plus(juce::roundToInt(s.microtiming * 100.f)); break;
+                case P::LOCK_VIEW_PITCH:       amount = s.pLockPitch / 24.f; twoSided = true; text = plus(juce::roundToInt(s.pLockPitch)); break;
+                case P::LOCK_VIEW_DECAY:       amount = (s.pLockDecay - 0.05f) / 4.95f; text = juce::String(s.pLockDecay, 1) + "x"; break;
+                case P::LOCK_VIEW_DRIVE:       amount = s.pLockDrive; text = percent(s.pLockDrive); break;
+                case P::LOCK_VIEW_LEVEL:       amount = s.pLockLevel / 1.5f; text = percent(s.pLockLevel); break;
+                case P::LOCK_VIEW_PAN:
+                {
+                    amount = s.pLockPan; twoSided = sideways = true;
+                    const int pan = juce::roundToInt(std::abs(s.pLockPan) * 100.f);
+                    text = pan == 0 ? juce::String("C") : (s.pLockPan < 0.f ? "L" : "R") + juce::String(pan);
+                    break;
+                }
+                case P::LOCK_VIEW_RATCHET:     amount = (float) s.ratchet / 8.f; text = juce::String(s.ratchet) + "x"; break;
+                case P::LOCK_VIEW_CONDITION:   amount = s.condition == StepCondition::Always ? 0.15f : 1.f;
+                                               text = s.condition == StepCondition::Always ? juce::String("ALL") : juce::String(StepCondition::shortName(s.condition)); break;
+                case P::LOCK_VIEW_VELOCITY:
+                default:                       amount = s.velocity; text = percent(s.velocity); break;
+            }
+
+            g.setColour(ui::accent().withAlpha(0.22f));
             g.fillRoundedRectangle(r, 3.f);
-
-            if (owner.getLockViewMode() == SequencerPage::LOCK_VIEW_VELOCITY)
+            const auto inner = r.reduced(2.f);
+            auto bar = inner;
+            if (! twoSided)
+                bar = inner.withTop(inner.getBottom() - juce::jmax(3.f, juce::jlimit(0.f, 1.f, amount) * inner.getHeight()));
+            else if (sideways)
             {
-                // Active Step (Velocity): Molten fire orange fill
-                const float vH = r.getHeight() * clampRange(s.velocity, 0.08f, 1.0f);
-                auto barR = r.withTrimmedTop(r.getHeight() - vH);
-
-                juce::ColourGradient grad(ui::accentHot(), barR.getX(), barR.getY(),
-                                          ui::accent(), barR.getX(), barR.getBottom(), false);
-                g.setGradientFill(grad);
-                g.fillRoundedRectangle(barR, 3.f);
-
-                g.setColour(juce::Colours::white.withAlpha(0.6f));
-                g.drawHorizontalLine((int) barR.getY(), barR.getX() + 1.f, barR.getRight() - 1.f);
-
-                g.setColour(ui::accentHot().withAlpha(0.8f));
-                g.drawRoundedRectangle(r, 3.f, 1.2f);
+                const float w = juce::jlimit(-1.f, 1.f, amount) * inner.getWidth() * 0.5f;
+                bar = inner.withX(inner.getCentreX() + juce::jmin(w, 0.f) - 1.f).withWidth(std::abs(w) + 2.f);
             }
-            else if (owner.getLockViewMode() == SequencerPage::LOCK_VIEW_PROBABILITY)
+            else
             {
-                // Active Step (Probability): Bright Neon Mint / Emerald Teal fill
-                const float pH = r.getHeight() * clampRange(s.probability, 0.08f, 1.0f);
-                auto barR = r.withTrimmedTop(r.getHeight() - pH);
-
-                const juce::Colour probHi(0xFF00F5D4);
-                const juce::Colour probLo(0xFF00897B);
-                juce::ColourGradient grad(probHi, barR.getX(), barR.getY(),
-                                          probLo, barR.getX(), barR.getBottom(), false);
-                g.setGradientFill(grad);
-                g.fillRoundedRectangle(barR, 3.f);
-
-                g.setColour(juce::Colours::white.withAlpha(0.7f));
-                g.drawHorizontalLine((int) barR.getY(), barR.getX() + 1.f, barR.getRight() - 1.f);
-
-                g.setColour(probHi.withAlpha(0.85f));
-                g.drawRoundedRectangle(r, 3.f, 1.2f);
-
-                if (s.probability < 0.99f)
-                {
-                    g.setFont(uiFont(7.5f, true));
-                    g.setColour(juce::Colours::white);
-                    g.drawText(juce::String((int) std::round(s.probability * 100.f)) + "%",
-                               r.reduced(1.f), juce::Justification::centred);
-                }
+                const float h = juce::jlimit(-1.f, 1.f, amount) * inner.getHeight() * 0.5f;
+                bar = inner.withY(inner.getCentreY() - juce::jmax(h, 0.f) - 1.f).withHeight(std::abs(h) + 2.f);
             }
-            else if (owner.getLockViewMode() == SequencerPage::LOCK_VIEW_MICROTIMING)
+            g.setColour(ui::accent().withMultipliedAlpha(playing ? 1.f : 0.82f));
+            g.fillRoundedRectangle(bar, 2.f);
+
+            if (owner.getLockViewMode() == P::LOCK_VIEW_RATCHET && s.ratchet > 1)
             {
-                // Active Step (Microtiming): Vivid Electric Magenta / Purple offset
-                const juce::Colour microCol(0xFFCC55FF);
-                const float centerY = r.getCentreY();
-
-                // Center reference gridline (0.0 offset)
-                g.setColour(juce::Colours::white.withAlpha(0.25f));
-                g.drawHorizontalLine((int) centerY, r.getX() + 2.f, r.getRight() - 2.f);
-
-                const float maxHalfH = r.getHeight() * 0.44f;
-                const float mOffset = juce::jlimit(-0.5f, 0.5f, s.microtiming);
-
-                if (std::abs(mOffset) < 0.015f)
-                {
-                    // Perfectly on grid
-                    g.setColour(microCol);
-                    g.fillRoundedRectangle(r.getX() + 2.f, centerY - 2.f, r.getWidth() - 4.f, 4.f, 1.5f);
-                }
-                else if (mOffset > 0.f)
-                {
-                    // Late (delayed): bar upwards from center
-                    const float bH = (mOffset / 0.5f) * maxHalfH;
-                    auto barR = juce::Rectangle<float>(r.getX() + 2.f, centerY - bH, r.getWidth() - 4.f, bH);
-                    juce::ColourGradient grad(microCol.brighter(0.2f), barR.getX(), barR.getY(),
-                                              microCol, barR.getX(), barR.getBottom(), false);
-                    g.setGradientFill(grad);
-                    g.fillRoundedRectangle(barR, 2.f);
-
-                    g.setFont(uiFont(7.f, true));
-                    g.setColour(juce::Colours::white);
-                    g.drawText("+" + juce::String((int) std::round(mOffset * 100.f)) + "%",
-                               r.reduced(1.f), juce::Justification::centredTop);
-                }
-                else
-                {
-                    // Early (rushed): bar downwards from center
-                    const float bH = (-mOffset / 0.5f) * maxHalfH;
-                    auto barR = juce::Rectangle<float>(r.getX() + 2.f, centerY, r.getWidth() - 4.f, bH);
-                    juce::ColourGradient grad(microCol, barR.getX(), barR.getY(),
-                                              microCol.darker(0.3f), barR.getX(), barR.getBottom(), false);
-                    g.setGradientFill(grad);
-                    g.fillRoundedRectangle(barR, 2.f);
-
-                    g.setFont(uiFont(7.f, true));
-                    g.setColour(juce::Colours::white);
-                    g.drawText(juce::String((int) std::round(mOffset * 100.f)) + "%",
-                               r.reduced(1.f), juce::Justification::centredBottom);
-                }
-
-                g.setColour(microCol.withAlpha(0.85f));
-                g.drawRoundedRectangle(r, 3.f, 1.2f);
+                g.setColour(ui::well());
+                for (int k = 1; k < s.ratchet; ++k)
+                    g.fillRect(inner.getX() + (float) k * inner.getWidth() / (float) s.ratchet - 0.5f, bar.getY(), 1.f, bar.getHeight());
             }
-            else if (owner.getLockViewMode() == SequencerPage::LOCK_VIEW_PITCH)
+
+            // The value stands on a dark strip, readable on any bar
+            auto strip = r.reduced(2.f).withSizeKeepingCentre(r.getWidth() - 4.f, 14.f);
+            g.setColour(ui::well().withAlpha(0.72f));
+            g.fillRoundedRectangle(strip, 2.f);
+            g.setColour(ui::txt());
+            g.setFont(uiFont(10.f, true));
+            g.drawFittedText(text, strip.toNearestInt(), juce::Justification::centred, 1, 0.7f);
+
+            // Marks for what the chosen view does not show
+            juce::StringArray marks;
+            if (s.ratchet > 1 && owner.getLockViewMode() != P::LOCK_VIEW_RATCHET) marks.add(juce::String(s.ratchet) + "x");
+            if (s.condition != StepCondition::Always && owner.getLockViewMode() != P::LOCK_VIEW_CONDITION) marks.add(StepCondition::shortName(s.condition));
+            if (! marks.isEmpty())
             {
-                // Active Step (Pitch): Electric Neon Blue
-                const juce::Colour pitchCol(0xFF2979FF);
-                const float centerY = r.getCentreY();
-                const float maxHalfH = r.getHeight() * 0.44f;
-                const float pOffset = juce::jlimit(-24.0f, 24.0f, s.pLockPitch);
-
-                // Center reference line (0st)
-                g.setColour(juce::Colours::white.withAlpha(0.25f));
-                g.drawHorizontalLine((int) centerY, r.getX() + 2.f, r.getRight() - 2.f);
-
-                if (std::abs(pOffset) < 0.2f)
-                {
-                    g.setColour(pitchCol);
-                    g.fillRoundedRectangle(r.getX() + 2.f, centerY - 2.f, r.getWidth() - 4.f, 4.f, 1.5f);
-                }
-                else if (pOffset > 0.f)
-                {
-                    const float bH = (pOffset / 24.0f) * maxHalfH;
-                    auto barR = juce::Rectangle<float>(r.getX() + 2.f, centerY - bH, r.getWidth() - 4.f, bH);
-                    juce::ColourGradient grad(pitchCol.brighter(0.25f), barR.getX(), barR.getY(),
-                                              pitchCol, barR.getX(), barR.getBottom(), false);
-                    g.setGradientFill(grad);
-                    g.fillRoundedRectangle(barR, 2.f);
-
-                    g.setFont(uiFont(7.f, true));
-                    g.setColour(juce::Colours::white);
-                    g.drawText("+" + juce::String((int) std::round(pOffset)),
-                               r.reduced(1.f), juce::Justification::centredTop);
-                }
-                else
-                {
-                    const float bH = (-pOffset / 24.0f) * maxHalfH;
-                    auto barR = juce::Rectangle<float>(r.getX() + 2.f, centerY, r.getWidth() - 4.f, bH);
-                    juce::ColourGradient grad(pitchCol, barR.getX(), barR.getY(),
-                                              pitchCol.darker(0.35f), barR.getX(), barR.getBottom(), false);
-                    g.setGradientFill(grad);
-                    g.fillRoundedRectangle(barR, 2.f);
-
-                    g.setFont(uiFont(7.f, true));
-                    g.setColour(juce::Colours::white);
-                    g.drawText(juce::String((int) std::round(pOffset)),
-                               r.reduced(1.f), juce::Justification::centredBottom);
-                }
-
-                g.setColour(pitchCol.withAlpha(0.85f));
-                g.drawRoundedRectangle(r, 3.f, 1.2f);
+                auto line = r.reduced(2.f).removeFromTop(12.f);
+                g.setColour(ui::well().withAlpha(0.72f));
+                g.fillRoundedRectangle(line, 2.f);
+                g.setFont(uiFont(9.f, true));
+                g.setColour(ui::accentHot());
+                g.drawFittedText(marks.joinIntoString(" "), line.toNearestInt(), juce::Justification::centred, 1, 0.6f);
             }
-            else if (owner.getLockViewMode() == SequencerPage::LOCK_VIEW_DECAY)
+            if (s.hasLocks && (s.lockMask & ~StepLockFlags::LOCK_FLAG_PAD_OVERRIDE) != 0)
             {
-                // Active Step (Decay): Neon Emerald Green
-                const juce::Colour decayCol(0xFF00E676);
-                const float dNorm = clampRange((s.pLockDecay - 0.05f) / 4.95f, 0.08f, 1.0f);
-                const float dH = r.getHeight() * dNorm;
-                auto barR = r.withTrimmedTop(r.getHeight() - dH);
-
-                juce::ColourGradient grad(decayCol.brighter(0.2f), barR.getX(), barR.getY(),
-                                          decayCol.darker(0.3f), barR.getX(), barR.getBottom(), false);
-                g.setGradientFill(grad);
-                g.fillRoundedRectangle(barR, 3.f);
-
-                g.setColour(juce::Colours::white.withAlpha(0.6f));
-                g.drawHorizontalLine((int) barR.getY(), barR.getX() + 1.f, barR.getRight() - 1.f);
-
-                g.setColour(decayCol.withAlpha(0.85f));
-                g.drawRoundedRectangle(r, 3.f, 1.2f);
-
-                g.setFont(uiFont(7.5f, true));
-                g.setColour(juce::Colours::white);
-                g.drawText(juce::String(s.pLockDecay, 1) + "x", r.reduced(1.f), juce::Justification::centred);
-            }
-            else if (owner.getLockViewMode() == SequencerPage::LOCK_VIEW_DRIVE)
-            {
-                // Active Step (Drive): Crimson Flame
-                const juce::Colour driveCol(0xFFFF3D00);
-                const float drH = r.getHeight() * clampRange(s.pLockDrive, 0.08f, 1.0f);
-                auto barR = r.withTrimmedTop(r.getHeight() - drH);
-
-                juce::ColourGradient grad(driveCol.brighter(0.2f), barR.getX(), barR.getY(),
-                                          driveCol.darker(0.4f), barR.getX(), barR.getBottom(), false);
-                g.setGradientFill(grad);
-                g.fillRoundedRectangle(barR, 3.f);
-
-                g.setColour(juce::Colours::white.withAlpha(0.6f));
-                g.drawHorizontalLine((int) barR.getY(), barR.getX() + 1.f, barR.getRight() - 1.f);
-
-                g.setColour(driveCol.withAlpha(0.85f));
-                g.drawRoundedRectangle(r, 3.f, 1.2f);
-
-                if (s.pLockDrive > 0.01f)
-                {
-                    g.setFont(uiFont(7.5f, true));
-                    g.setColour(juce::Colours::white);
-                    g.drawText(juce::String((int) std::round(s.pLockDrive * 100.f)) + "%",
-                               r.reduced(1.f), juce::Justification::centred);
-                }
-            }
-            else if (owner.getLockViewMode() == SequencerPage::LOCK_VIEW_LEVEL)
-            {
-                // Active Step (Level): Radiant Gold / Cyber Amber
-                const juce::Colour levCol(0xFFFFD600);
-                const float levNorm = clampRange(s.pLockLevel / 1.5f, 0.08f, 1.0f);
-                const float lH = r.getHeight() * levNorm;
-                auto barR = r.withTrimmedTop(r.getHeight() - lH);
-
-                juce::ColourGradient grad(levCol.brighter(0.2f), barR.getX(), barR.getY(),
-                                          levCol.darker(0.35f), barR.getX(), barR.getBottom(), false);
-                g.setGradientFill(grad);
-                g.fillRoundedRectangle(barR, 3.f);
-
-                g.setColour(juce::Colours::white.withAlpha(0.6f));
-                g.drawHorizontalLine((int) barR.getY(), barR.getX() + 1.f, barR.getRight() - 1.f);
-
-                g.setColour(levCol.withAlpha(0.85f));
-                g.drawRoundedRectangle(r, 3.f, 1.2f);
-
-                g.setFont(uiFont(7.5f, true));
-                g.setColour(juce::Colours::white);
-                g.drawText(juce::String((int) std::round(s.pLockLevel * 100.f)) + "%",
-                           r.reduced(1.f), juce::Justification::centred);
-            }
-            else if (owner.getLockViewMode() == SequencerPage::LOCK_VIEW_CONDITION)
-            {
-                const juce::Colour colour(0xFF7C9CFF);
-                g.setColour(colour.withAlpha(s.condition == StepCondition::Always ? 0.25f : 0.6f));
-                g.fillRoundedRectangle(r.reduced(2.f), 2.f);
-                g.setColour(juce::Colours::white);
-                g.setFont(uiFont(8.f, true));
-                g.drawFittedText(s.condition == StepCondition::Always ? "ALL" : StepCondition::shortName(s.condition), r.toNearestInt(), juce::Justification::centred, 1, 0.6f);
-                g.setColour(colour.withAlpha(0.85f));
-                g.drawRoundedRectangle(r, 3.f, 1.2f);
-            }
-            else if (owner.getLockViewMode() == SequencerPage::LOCK_VIEW_RATCHET)
-            {
-                g.setColour(juce::Colour(0xFF00BCD4));
-                for (int k = 0; k < s.ratchet; ++k)
-                    g.fillRoundedRectangle(r.getX() + k * r.getWidth() / s.ratchet + 1.f, r.getY() + 2.f, r.getWidth() / s.ratchet - 2.f, r.getHeight() - 4.f, 1.f);
-                g.setColour(juce::Colours::white);
-                g.setFont(uiFont(10.f, true));
-                g.drawText(juce::String(s.ratchet) + "x", r, juce::Justification::centred);
-            }
-            else // LOCK_VIEW_PAN
-            {
-                // Active Step (Pan): Violet Orchid / Electric Fuchsia
-                const juce::Colour panCol(0xFFE040FB);
-                const float centerX = r.getCentreX();
-
-                // Vertical center reference line
-                g.setColour(juce::Colours::white.withAlpha(0.25f));
-                g.drawVerticalLine((int) centerX, r.getY() + 2.f, r.getBottom() - 2.f);
-
-                const float maxHalfW = r.getWidth() * 0.44f;
-                const float panVal = juce::jlimit(-1.0f, 1.0f, s.pLockPan);
-
-                if (std::abs(panVal) < 0.05f)
-                {
-                    g.setColour(panCol);
-                    g.fillRoundedRectangle(centerX - 2.f, r.getY() + 2.f, 4.f, r.getHeight() - 4.f, 1.5f);
-
-                    g.setFont(uiFont(7.5f, true));
-                    g.setColour(juce::Colours::white);
-                    g.drawText("C", r.reduced(1.f), juce::Justification::centred);
-                }
-                else if (panVal < 0.f)
-                {
-                    // Left
-                    const float bW = (-panVal) * maxHalfW;
-                    auto barR = juce::Rectangle<float>(centerX - bW, r.getY() + 2.f, bW, r.getHeight() - 4.f);
-                    juce::ColourGradient grad(panCol.brighter(0.2f), barR.getX(), barR.getY(),
-                                              panCol, barR.getRight(), barR.getY(), false);
-                    g.setGradientFill(grad);
-                    g.fillRoundedRectangle(barR, 2.f);
-
-                    g.setFont(uiFont(7.f, true));
-                    g.setColour(juce::Colours::white);
-                    g.drawText("L" + juce::String((int) std::round(-panVal * 100.f)),
-                               r.reduced(1.f), juce::Justification::centred);
-                }
-                else
-                {
-                    // Right
-                    const float bW = panVal * maxHalfW;
-                    auto barR = juce::Rectangle<float>(centerX, r.getY() + 2.f, bW, r.getHeight() - 4.f);
-                    juce::ColourGradient grad(panCol, barR.getX(), barR.getY(),
-                                              panCol.brighter(0.2f), barR.getRight(), barR.getY(), false);
-                    g.setGradientFill(grad);
-                    g.fillRoundedRectangle(barR, 2.f);
-
-                    g.setFont(uiFont(7.f, true));
-                    g.setColour(juce::Colours::white);
-                    g.drawText("R" + juce::String((int) std::round(panVal * 100.f)),
-                               r.reduced(1.f), juce::Justification::centred);
-                }
-
-                g.setColour(panCol.withAlpha(0.85f));
-                g.drawRoundedRectangle(r, 3.f, 1.2f);
+                g.setColour(ui::well());
+                g.fillEllipse(r.getRight() - 8.5f, r.getBottom() - 8.5f, 6.f, 6.f);
+                g.setColour(ui::accentHot());
+                g.fillEllipse(r.getRight() - 7.5f, r.getBottom() - 7.5f, 4.f, 4.f);
             }
         }
-        else
+
+        if (playing)
         {
-            // Inactive step
-            const bool isBeatMarker = (stepIdx % 4 == 0);
-            g.setColour(isBeatMarker ? ui::panelHi() : ui::panel());
+            g.setColour(ui::accentHot().withAlpha(0.12f));
             g.fillRoundedRectangle(r, 3.f);
-            g.setColour(ui::line());
-            g.drawRoundedRectangle(r, 3.f, 1.f);
+            g.setColour(ui::accentHot());
+            g.fillRoundedRectangle(r.getX(), r.getY(), r.getWidth(), 3.f, 1.5f);
         }
+        g.setColour(isMouseOver() ? ui::accentHot().withAlpha(0.7f) : ui::line());
+        g.drawRoundedRectangle(r.reduced(0.5f), 3.f, 1.f);
+    }
 
-        // P-Lock hot ember indicator dot
-        if (s.hasLocks && ((s.lockMask & ~StepLockFlags::LOCK_FLAG_PAD_OVERRIDE) != 0 || s.ratchet > 1))
-        {
-            g.setColour(juce::Colour(0xFFFFD166));
-            g.fillEllipse(r.getRight() - 6.f, r.getY() + 3.f, 4.f, 4.f);
-        }
+    void mouseEnter(const juce::MouseEvent&) override { repaint(); }
+    void mouseExit(const juce::MouseEvent&) override { repaint(); }
 
-        // Ratchet roll indicator
-        if (s.ratchet > 1)
-        {
-            g.setFont(uiFont(7.5f, true));
-            g.setColour(ui::txt());
-            g.drawText(juce::String(s.ratchet) + "x", r.reduced(2.f), juce::Justification::bottomLeft);
-        }
-
-        if (s.active && s.condition != StepCondition::Always && owner.getLockViewMode() != SequencerPage::LOCK_VIEW_CONDITION)
-        {
-            g.setFont(uiFont(7.f, true));
-            g.setColour(ui::txt());
-            g.drawText(StepCondition::shortName(s.condition), r.reduced(2.f), juce::Justification::topLeft);
-        }
-
-        // Playhead cursor
-        if (isCurStep)
-        {
-            g.setColour(juce::Colours::white);
-            g.drawRoundedRectangle(r.expanded(0.5f), 3.f, 2.0f);
-        }
+    juce::String getTooltip() override
+    {
+        static const char* names[] = { "velocity", "chance to play", "timing (up is later)", "pitch", "decay", "drive", "level", "pan (sideways)", "repeats", "condition" };
+        return "Click to add or remove this step. Drag or turn the wheel for its " + juce::String(names[(int) owner.getLockViewMode()])
+             + ". Right-click for all of its settings.";
     }
 
     void mouseDown(const juce::MouseEvent& e) override;
@@ -409,7 +176,7 @@ class SequencerPage::PLockPopover : public juce::Component
 public:
     explicit PLockPopover(SequencerPage& owner_) : owner(owner_)
     {
-        title = ui::makeLabel("STEP PARAMETER LOCKS", 12.f, ui::accentHot());
+        title = ui::makeLabel("STEP SETTINGS", 12.f, ui::accentHot());
         title->setFont(uiFont(12.f, true));
         addAndMakeVisible(title.get());
 
@@ -431,28 +198,40 @@ public:
             sl = std::make_unique<juce::Slider>(juce::Slider::LinearHorizontal, juce::Slider::TextBoxRight);
             sl->setRange(minV, maxV, 0.01);
             sl->setValue(def, juce::dontSendNotification);
-            sl->setColour(juce::Slider::thumbColourId, ui::accent());
-            sl->setColour(juce::Slider::trackColourId, ui::accent());
-            sl->setColour(juce::Slider::backgroundColourId, ui::panelHi());
-            sl->setColour(juce::Slider::textBoxTextColourId, ui::txt());
-            sl->setColour(juce::Slider::textBoxOutlineColourId, juce::Colours::transparentBlack);
+            sl->setDoubleClickReturnValue(true, def);
+            sl->setTextBoxStyle(juce::Slider::TextBoxRight, false, 58, 20);
             sl->onValueChange = [this] { applyChanges(); };
             addAndMakeVisible(sl.get());
 
-            lb = ui::makeLabel(name, 9.5f, ui::dim());
+            lb = ui::makeLabel(name, 11.f, ui::dim());
             addAndMakeVisible(lb.get());
         };
 
         makeSlider(velSlider, velLabel, "Velocity", 0.05f, 1.0f, 0.85f);
-        makeSlider(probSlider, probLabel, "Probability", 0.0f, 1.0f, 1.0f);
-        makeSlider(mtimeSlider, mtimeLabel, "Microtiming", -0.5f, 0.5f, 0.0f);
-        makeSlider(pitchSlider, pitchLabel, "Pitch Lock", -24.f, 24.f, 0.0f);
-        makeSlider(decaySlider, decayLabel, "Decay Lock", 0.1f, 4.0f, 1.0f);
-        makeSlider(toneSlider, toneLabel, "Tone / Filter", 0.0f, 1.0f, 0.5f);
-        makeSlider(driveSlider, driveLabel, "Drive Lock", 0.0f, 1.0f, 0.0f);
-        makeSlider(levelSlider, levelLabel, "Level Lock", 0.0f, 1.5f, 1.0f);
-        makeSlider(panSlider, panLabel, "Pan Lock", -1.0f, 1.0f, 0.0f);
-        makeSlider(sendASlider, sendALabel, "Send A Lock", 0.0f, 1.0f, 0.0f);
+        makeSlider(probSlider, probLabel, "Chance", 0.0f, 1.0f, 1.0f);
+        makeSlider(mtimeSlider, mtimeLabel, "Timing", -0.5f, 0.5f, 0.0f);
+        makeSlider(pitchSlider, pitchLabel, "Pitch", -24.f, 24.f, 0.0f);
+        makeSlider(decaySlider, decayLabel, "Decay", 0.1f, 4.0f, 1.0f);
+        makeSlider(toneSlider, toneLabel, "Tone", 0.0f, 1.0f, 0.5f);
+        makeSlider(driveSlider, driveLabel, "Drive", 0.0f, 1.0f, 0.0f);
+        makeSlider(levelSlider, levelLabel, "Level", 0.0f, 1.5f, 1.0f);
+        makeSlider(panSlider, panLabel, "Pan", -1.0f, 1.0f, 0.0f);
+        makeSlider(sendASlider, sendALabel, "Aux 1 send", 0.0f, 1.0f, 0.0f);
+        const auto units = [](juce::Slider& sl, std::function<juce::String(float)> write)
+        {
+            sl.textFromValueFunction = [write](double v) { return write((float) v); };
+            sl.valueFromTextFunction = [&sl, write](const juce::String& text)
+            {
+                return sl.proportionOfLengthToValue(ValueText::positionOf(text, [&](double at) { return write((float) sl.proportionOfLengthToValue(at)); }));
+            };
+            sl.updateText();
+        };
+        const auto percent = [](float v) { return ValueText::number(v * 100.f, 0) + "%"; };
+        for (auto* sl : { velSlider.get(), probSlider.get(), toneSlider.get(), driveSlider.get(), levelSlider.get(), sendASlider.get() }) units(*sl, percent);
+        units(*mtimeSlider, [](float v) { return ValueText::signedNumber(v * 100.f, 0) + "%"; });
+        units(*pitchSlider, [](float v) { return ValueText::signedNumber(v, 1) + " st"; });
+        units(*decaySlider, [](float v) { return ValueText::number(v, 2) + "x"; });
+        units(*panSlider, [](float v) { return ValueText::write(ValueText::Unit::Pan, v); });
 
         ratchetCombo = std::make_unique<juce::ComboBox>();
         ui::styleCombo(*ratchetCombo);
@@ -499,7 +278,7 @@ public:
         curTrack = t; curStep = s;
         const auto& st = owner.seq.currentPattern().tracks[(size_t) t].steps[(size_t) s];
 
-        title->setText("TRACK " + juce::String(t + 1) + " // STEP " + juce::String(s + 1) + " LOCKS", juce::dontSendNotification);
+        title->setText("Track " + juce::String(t + 1) + ", step " + juce::String(s + 1), juce::dontSendNotification);
         padCombo->setSelectedId(st.padOverride < 0 ? 1 : st.padOverride + 2, juce::dontSendNotification);
         velSlider->setValue(st.velocity, juce::dontSendNotification);
         probSlider->setValue(st.probability, juce::dontSendNotification);
@@ -515,6 +294,7 @@ public:
         panSlider->setValue(st.pLockPan, juce::dontSendNotification);
         sendASlider->setValue(st.pLockSendA, juce::dontSendNotification);
 
+        setBounds(owner.getLocalBounds().withSizeKeepingCentre(380, 424));
         setVisible(true);
         toFront(true);
     }
@@ -559,9 +339,7 @@ public:
 
     void paint(juce::Graphics& g) override
     {
-        g.fillAll(juce::Colour(0xEB110D0C));
-        auto r = getLocalBounds().toFloat().reduced(2.f);
-        ui::drawForgedPlate(g, r, 6.f, true);
+        ui::drawForgedPlate(g, getLocalBounds().toFloat().reduced(0.5f), 6.f, true);
     }
 
     void resized() override
@@ -572,8 +350,8 @@ public:
         int y = 36;
         auto row = [&](std::unique_ptr<juce::Label>& lb, std::unique_ptr<juce::Slider>& sl)
         {
-            lb->setBounds(14, y, 90, 20);
-            sl->setBounds(108, y, getWidth() - 124, 20);
+            lb->setBounds(14, y, 80, 20);
+            sl->setBounds(96, y, getWidth() - 110, 20);
             y += 24;
         };
 
@@ -800,9 +578,10 @@ public:
         : owner(owner_), trackIdx(trackIdx_)
     {
         nameLabel = std::make_unique<juce::Label>();
-        nameLabel->setText("TRK " + juce::String(trackIdx + 1), juce::dontSendNotification);
-        nameLabel->setFont(uiFont(11.5f, true));
-        nameLabel->setColour(juce::Label::textColourId, ui::accentHot());
+        nameLabel->setText("TRACK " + juce::String(trackIdx + 1), juce::dontSendNotification);
+        nameLabel->setFont(uiFont(11.f, true));
+        nameLabel->setBorderSize({});
+        nameLabel->setColour(juce::Label::textColourId, ui::txt());
         nameLabel->setJustificationType(juce::Justification::centredLeft);
         nameLabel->setInterceptsMouseClicks(false, false);
         addAndMakeVisible(nameLabel.get());
@@ -814,7 +593,7 @@ public:
         {
             const bool m = ! owner.seq.currentPattern().tracks[(size_t) trackIdx].mute;
             owner.seq.setTrackMute(trackIdx, m);
-            muteBtn->setColour(juce::TextButton::buttonColourId, m ? ui::ember() : ui::panelHi());
+            muteBtn->setToggleState(m, juce::dontSendNotification);
         };
         addAndMakeVisible(muteBtn.get());
 
@@ -825,7 +604,7 @@ public:
         {
             const bool s = ! owner.seq.currentPattern().tracks[(size_t) trackIdx].solo;
             owner.seq.setTrackSolo(trackIdx, s);
-            soloBtn->setColour(juce::TextButton::buttonColourId, s ? juce::Colour(0xFFFFB703) : ui::panelHi());
+            soloBtn->setToggleState(s, juce::dontSendNotification);
         };
         addAndMakeVisible(soloBtn.get());
 
@@ -873,7 +652,7 @@ public:
             const char bc = (char) ('A' + b);
             const juce::String padName = owner.proc.grid().padState(p).getProperty("name", "Pad " + juce::String(p + 1)).toString();
             if (p % 16 == 0)
-                padCombo->getRootMenu()->addSectionHeader("--- BANK " + juce::String::charToString(bc) + " ---");
+                padCombo->getRootMenu()->addSectionHeader("Bank " + juce::String::charToString(bc));
             padCombo->addItem(juce::String::charToString(bc) + juce::String::formatted("%02d: ", (p % 16) + 1) + padName, p + 1);
         }
     }
@@ -904,6 +683,7 @@ public:
         m.addItem(201, "Duplicate Loop x2 (Double Length)");
         m.addItem(202, "Duplicate Loop x4 (Quadruple Length, e.g. 15 -> 60)");
 
+        m.setLookAndFeel(&getLookAndFeel());
         m.showMenuAsync(juce::PopupMenu::Options().withTargetComponent(lenBtn.get()),
             [this](int res)
             {
@@ -960,6 +740,7 @@ public:
             const bool isCur = std::abs(current - speeds[i].val) < 0.02f;
             m.addItem(i + 1, speeds[i].label, true, isCur);
         }
+        m.setLookAndFeel(&getLookAndFeel());
         m.showMenuAsync(juce::PopupMenu::Options().withTargetComponent(speedBtn.get()),
             [this](int res)
             {
@@ -979,6 +760,7 @@ public:
             juce::PopupMenu menu;
             menu.addItem(1, "Copy track");
             menu.addItem(2, "Paste track", owner.seq.hasTrackClipboard());
+            menu.setLookAndFeel(&getLookAndFeel());
             menu.showMenuAsync(juce::PopupMenu::Options().withTargetComponent(this),
                 [self = juce::Component::SafePointer<TrackLane>(this)](int result)
                 {
@@ -995,7 +777,7 @@ public:
 
     void mouseWheelMove(const juce::MouseEvent& e, const juce::MouseWheelDetails& wheel) override
     {
-        if (e.position.x < 276)
+        if (e.position.x < kHeadWidth)
         {
             const int curLen = owner.seq.currentPattern().tracks[(size_t) trackIdx].stepCount;
             const int delta = (wheel.deltaY > 0.0f) ? 1 : -1;
@@ -1013,11 +795,11 @@ public:
     {
         const auto& trk = owner.seq.currentPattern().tracks[(size_t) trackIdx];
         if (nameLabel != nullptr)
-            nameLabel->setText("TRK " + juce::String(trackIdx + 1), juce::dontSendNotification);
+            nameLabel->setText("TRACK " + juce::String(trackIdx + 1), juce::dontSendNotification);
         if (muteBtn != nullptr)
-            muteBtn->setColour(juce::TextButton::buttonColourId, trk.mute ? ui::ember() : ui::panelHi());
+            muteBtn->setToggleState(trk.mute, juce::dontSendNotification);
         if (soloBtn != nullptr)
-            soloBtn->setColour(juce::TextButton::buttonColourId, trk.solo ? juce::Colour(0xFFFFB703) : ui::panelHi());
+            soloBtn->setToggleState(trk.solo, juce::dontSendNotification);
         if (padCombo != nullptr)
         {
             populatePadCombo();
@@ -1066,40 +848,55 @@ public:
 
     void resized() override
     {
-        const int h = getHeight();
-        const int stepAreaX = 280;
-
-        // Row 1 (y = 5, height = 22): TRK name, Mute, Solo, Speed, Steps
-        nameLabel->setBounds(4, 5, 52, 22);
-        muteBtn->setBounds(58, 5, 24, 22);
-        soloBtn->setBounds(84, 5, 24, 22);
-        speedBtn->setBounds(111, 5, 46, 22);
-        lenBtn->setBounds(160, 5, 112, 22);
-
-        // Row 2 (y = 31, height = 24): Full width Pad Selector with Bank & Name
-        padCombo->setBounds(4, 31, 268, 24);
-
-        const int stepW = (getWidth() - stepAreaX - 8) / 16;
+        auto r = getLocalBounds().reduced(8, 3);
+        auto head = r.removeFromLeft(kHeadWidth - 16);
+        r.removeFromLeft(10);
+        head = head.withSizeKeepingCentre(head.getWidth(), 22 + 5 + 24);
+        auto top = head.removeFromTop(22);
+        nameLabel->setBounds(top.removeFromLeft(54));
+        muteBtn->setBounds(top.removeFromLeft(24));
+        top.removeFromLeft(3);
+        soloBtn->setBounds(top.removeFromLeft(24));
+        top.removeFromLeft(6);
+        speedBtn->setBounds(top.removeFromLeft(44));
+        top.removeFromLeft(3);
+        lenBtn->setBounds(top);
+        head.removeFromTop(5);
+        padCombo->setBounds(head);
         for (int s = 0; s < 16; ++s)
-            if (stepBtns[(size_t) s] != nullptr)
-                stepBtns[(size_t) s]->setBounds(stepAreaX + s * stepW, 2, stepW - 2, h - 4);
+        {
+            const int gapBefore = (s / 4) * 4; // the beats stand apart
+            const int space = r.getWidth() - 12;
+            stepBtns[(size_t) s]->setBounds(r.getX() + space * s / 16 + gapBefore, r.getY(), space * (s + 1) / 16 - space * s / 16 - 2, r.getHeight());
+        }
     }
+
+    static constexpr int kHeadWidth = 240;
+
+    // The playhead moved: only the steps it left and reached are drawn again
+    void refreshPlayhead()
+    {
+        const int now = owner.seq.isPlaying() ? owner.seq.getTrackPlayhead(trackIdx) : -1;
+        if (now == shownPlayhead)
+            return;
+        for (auto& b : stepBtns)
+            if (b->getStepIndex() == now || b->getStepIndex() == shownPlayhead)
+                b->repaint();
+        shownPlayhead = now;
+    }
+    int shownPlayhead = -1;
 
     void paint(juce::Graphics& g) override
     {
-        auto r = getLocalBounds().toFloat().reduced(1.f);
-        const bool isSelected = (owner.seq.selectedTrackIndex() == trackIdx);
-        ui::drawForgedPlate(g, r, 3.f, isSelected);
-
+        const auto r = getLocalBounds().toFloat().reduced(0.5f, 1.f);
+        const bool isSelected = owner.seq.selectedTrackIndex() == trackIdx;
+        ui::drawForgedPlate(g, r, 5.f, false);
         if (isSelected)
         {
-            g.setColour(ui::accentHot().withAlpha(0.75f));
-            g.drawRoundedRectangle(r, 3.f, 1.5f);
+            g.setColour(ui::accent());
+            g.drawRoundedRectangle(r, 5.f, 1.2f);
         }
-
-        // Draw vertical channel strip separator between header and steps
-        g.setColour(ui::panelHi().withAlpha(0.6f));
-        g.drawVerticalLine(276, 4.f, (float) getHeight() - 4.f);
+        nameLabel->setColour(juce::Label::textColourId, isSelected ? ui::accentHot() : ui::txt());
     }
 
     SequencerPage& owner;
@@ -1198,14 +995,13 @@ SequencerPage::SequencerPage(Forge64Processor& processor)
     : proc(processor), seq(processor.getSequencer())
 {
     // Mode toggle button
-    modeBtn = std::make_unique<juce::TextButton>("PATTERN MODE");
+    modeBtn = std::make_unique<juce::TextButton>(seq.getPlayMode() == StepSequencer::MODE_SONG ? "MODE: SONG" : "MODE: PATTERN");
     ui::styleButton(*modeBtn);
-    modeBtn->setLookAndFeel(&compactBtnLnF);
     modeBtn->onClick = [this]
     {
         const bool song = (seq.getPlayMode() == StepSequencer::MODE_PATTERN);
         seq.setPlayMode(song ? StepSequencer::MODE_SONG : StepSequencer::MODE_PATTERN);
-        modeBtn->setButtonText(song ? "SONG ARRANGER" : "PATTERN MODE");
+        modeBtn->setButtonText(song ? "MODE: SONG" : "MODE: PATTERN");
         patternContainer->setVisible(! song);
         songContainer->setVisible(song);
         resized();
@@ -1216,26 +1012,28 @@ SequencerPage::SequencerPage(Forge64Processor& processor)
 
     playBtn = std::make_unique<juce::TextButton>("PLAY");
     ui::styleButton(*playBtn);
-    playBtn->setLookAndFeel(&compactBtnLnF);
     playBtn->onClick = [this]
     {
         const bool pl = ! seq.isPlaying();
         seq.setPlaying(pl);
         playBtn->setButtonText(pl ? "STOP" : "PLAY");
-        playBtn->setColour(juce::TextButton::buttonColourId, pl ? ui::accent() : ui::panelHi());
+        playBtn->setToggleState(pl, juce::dontSendNotification);
     };
     addAndMakeVisible(playBtn.get());
 
-    tempoLabel = ui::makeLabel("SYNC: DAW", 11.f, ui::dim());
-    addAndMakeVisible(tempoLabel.get());
-
-    swingLabel = ui::makeLabel("SWING", 9.f, ui::dim());
+    modeBtn->setTooltip("Pattern: the chosen pattern repeats. Song: the patterns play in the order that you arrange.");
+    playBtn->setTooltip("Starts and stops the sequencer. It also follows your DAW's transport.");
+    swingLabel = ui::makeLabel("SWING", 10.f, ui::dim());
     addAndMakeVisible(swingLabel.get());
-    swingSlider = std::make_unique<juce::Slider>(juce::Slider::LinearHorizontal, juce::Slider::NoTextBox);
+    swingSlider = std::make_unique<juce::Slider>(juce::Slider::LinearHorizontal, juce::Slider::TextBoxRight);
+    swingSlider->setTextBoxStyle(juce::Slider::TextBoxRight, false, 34, 22);
     swingSlider->setRange(0.0, 0.75, 0.01);
+    swingSlider->setDoubleClickReturnValue(true, 0.0);
+    swingSlider->setTooltip("Delays every second step of this pattern.");
+    swingSlider->textFromValueFunction = [](double v) { return juce::String(juce::roundToInt(v * 100.0)) + "%"; };
+    swingSlider->valueFromTextFunction = [](const juce::String& text) { return text.getDoubleValue() / 100.0; };
+    swingSlider->updateText();
     swingSlider->setValue(0.0, juce::dontSendNotification);
-    swingSlider->setColour(juce::Slider::thumbColourId, ui::accent());
-    swingSlider->setColour(juce::Slider::trackColourId, ui::accent());
     swingSlider->onValueChange = [this]
     {
         seq.setPatternSwing((float) swingSlider->getValue());
@@ -1243,30 +1041,28 @@ SequencerPage::SequencerPage(Forge64Processor& processor)
     addAndMakeVisible(swingSlider.get());
 
     // 16 Pattern Buttons
-    patternBarLabel = ui::makeLabel("PAT:", 10.f, ui::accentHot());
-    patternBarLabel->setFont(uiFont(10.f, true));
+    patternBarLabel = ui::makeLabel("PATTERN", 10.f, ui::dim());
     addAndMakeVisible(patternBarLabel.get());
 
     for (int p = 0; p < 16; ++p)
     {
         patternBtns[(size_t) p] = std::make_unique<juce::TextButton>(juce::String(p + 1));
         ui::styleButton(*patternBtns[(size_t) p]);
-        patternBtns[(size_t) p]->setLookAndFeel(&compactBtnLnF);
         patternBtns[(size_t) p]->onClick = [this, p]
         {
             seq.setSelectedPattern(p);
             for (int i = 0; i < 16; ++i)
-                patternBtns[(size_t) i]->setColour(juce::TextButton::buttonColourId,
-                    (i == p) ? ui::accent() : ui::panelHi());
+                patternBtns[(size_t) i]->setToggleState(i == p, juce::dontSendNotification);
             refreshFromSequencer();
         };
         addAndMakeVisible(patternBtns[(size_t) p].get());
     }
-    patternBtns[0]->setColour(juce::TextButton::buttonColourId, ui::accent());
+    patternBtns[0]->setToggleState(true, juce::dontSendNotification);
 
     // Pattern Presets
     presetCombo = std::make_unique<juce::ComboBox>();
     ui::styleCombo(*presetCombo);
+    presetCombo->setTextWhenNothingSelected("Load a preset...");
     presetCombo->setTooltip("Sequence presets (Factory & User presets)");
     refreshPresetCombo();
     presetCombo->onChange = [this]
@@ -1309,7 +1105,7 @@ SequencerPage::SequencerPage(Forge64Processor& processor)
     addAndMakeVisible(saveSeqBtn.get());
 
     // Lock View & Quick Edit mode controls
-    lockModeLabel = ui::makeLabel("LOCK:", 10.f, ui::dim());
+    lockModeLabel = ui::makeLabel("SHOW", 10.f, ui::dim());
     addAndMakeVisible(lockModeLabel.get());
 
     class LockButton : public juce::TextButton
@@ -1333,28 +1129,24 @@ SequencerPage::SequencerPage(Forge64Processor& processor)
         lockButton->onContextMenu = [this, mode, button = lockButton.get()] { showLockContextMenu(mode, button); };
         btn = std::move(lockButton);
         ui::styleButton(*btn);
-        btn->setLookAndFeel(&compactBtnLnF);
-        btn->setTooltip(juce::String(tip) + " (Right-click to reset/randomize this variable on the selected track)");
+        btn->setTooltip(juce::String(tip) + " Drag the steps to change it. Right-click to reset or randomize it for the selected track.");
         btn->onClick = [this, mode] { setLockViewMode(mode); };
         addAndMakeVisible(btn.get());
     };
 
-    setupLockBtn(velLockBtn,   "VEL",   "View and edit step Velocity (Molten Orange)", LOCK_VIEW_VELOCITY);
-    setupLockBtn(probLockBtn,  "PROB",  "View and edit step Probability % (Mint Green)", LOCK_VIEW_PROBABILITY);
-    setupLockBtn(microLockBtn, "TIME",  "View and edit step Microtiming offset (Electric Purple)", LOCK_VIEW_MICROTIMING);
-    setupLockBtn(pitchLockBtn, "PITCH", "View and edit step Pitch lock -24..+24 st (Electric Blue)", LOCK_VIEW_PITCH);
-    setupLockBtn(decayLockBtn, "DECAY", "View and edit step Decay lock 0.1x..5.0x (Emerald Green)", LOCK_VIEW_DECAY);
-    setupLockBtn(driveLockBtn, "DRIVE", "View and edit step Drive saturation (Crimson Flame)", LOCK_VIEW_DRIVE);
-    setupLockBtn(levelLockBtn, "LEVEL", "View and edit step Level lock (Radiant Gold)", LOCK_VIEW_LEVEL);
-    setupLockBtn(panLockBtn,   "PAN",   "View and edit step Pan lock (Violet Orchid)", LOCK_VIEW_PAN);
-
-    setupLockBtn(ratchetLockBtn, "RATCH", "Step repeats: 1 to 8 evenly spaced triggers", LOCK_VIEW_RATCHET);
-    setupLockBtn(conditionLockBtn, "COND", "When each step plays: 1:4 is the first of every four times round, FILL is only during a fill", LOCK_VIEW_CONDITION);
+    setupLockBtn(velLockBtn,       "VELOCITY", "How hard each step hits.", LOCK_VIEW_VELOCITY);
+    setupLockBtn(probLockBtn,      "CHANCE",   "How likely each step is to play.", LOCK_VIEW_PROBABILITY);
+    setupLockBtn(microLockBtn,     "TIMING",   "Moves each step earlier or later.", LOCK_VIEW_MICROTIMING);
+    setupLockBtn(pitchLockBtn,     "PITCH",    "Pitch of each step, up to 24 semitones up or down.", LOCK_VIEW_PITCH);
+    setupLockBtn(decayLockBtn,     "DECAY",    "Length of each step's sound, from 0.05x to 5x.", LOCK_VIEW_DECAY);
+    setupLockBtn(driveLockBtn,     "DRIVE",    "Extra saturation of each step.", LOCK_VIEW_DRIVE);
+    setupLockBtn(levelLockBtn,     "LEVEL",    "Level of each step.", LOCK_VIEW_LEVEL);
+    setupLockBtn(panLockBtn,       "PAN",      "Pan of each step.", LOCK_VIEW_PAN);
+    setupLockBtn(ratchetLockBtn,   "REPEAT",   "Plays each step 1 to 8 times, evenly spaced.", LOCK_VIEW_RATCHET);
+    setupLockBtn(conditionLockBtn, "WHEN",     "When each step plays: 1:4 is the first of every four times round, FILL is only during a fill.", LOCK_VIEW_CONDITION);
 
     ui::styleButton(fillBtn);
-    fillBtn.setLookAndFeel(&compactBtnLnF);
     fillBtn.setClickingTogglesState(true);
-    fillBtn.setColour(juce::TextButton::buttonOnColourId, ui::accent());
     fillBtn.setTooltip("Plays the steps whose condition is FILL. Automate Sequencer Fill to use it in a song.");
     if (auto* fill = proc.getAPVTS().getParameter("seqfill"))
         fillAttachment = std::make_unique<juce::ButtonParameterAttachment>(*fill, fillBtn, nullptr);
@@ -1372,13 +1164,11 @@ SequencerPage::SequencerPage(Forge64Processor& processor)
     // Action buttons
     copyBtn = std::make_unique<juce::TextButton>("COPY");
     ui::styleButton(*copyBtn);
-    copyBtn->setLookAndFeel(&compactBtnLnF);
     copyBtn->onClick = [this] { seq.copyPattern(); };
     addAndMakeVisible(copyBtn.get());
 
     pasteBtn = std::make_unique<juce::TextButton>("PASTE");
     ui::styleButton(*pasteBtn);
-    pasteBtn->setLookAndFeel(&compactBtnLnF);
     pasteBtn->onClick = [this]
     {
         seq.pastePattern();
@@ -1388,7 +1178,6 @@ SequencerPage::SequencerPage(Forge64Processor& processor)
 
     clearBtn = std::make_unique<juce::TextButton>("CLEAR");
     ui::styleButton(*clearBtn);
-    clearBtn->setLookAndFeel(&compactBtnLnF);
     clearBtn->setTooltip("Clear pattern (click to choose: current pattern, all patterns, or selected track)");
     clearBtn->onClick = [this]
     {
@@ -1399,6 +1188,8 @@ SequencerPage::SequencerPage(Forge64Processor& processor)
         menu.addItem(1, "Clear Pattern " + juce::String(patIdx + 1) + " (Current)");
         menu.addItem(2, "Clear All 16 Patterns");
         menu.addItem(3, "Clear Selected Track Only");
+
+        menu.setLookAndFeel(&getLookAndFeel());
 
         menu.showMenuAsync(juce::PopupMenu::Options().withTargetComponent(clearBtn.get()),
             [safeThis, patIdx](int result)
@@ -1446,9 +1237,8 @@ SequencerPage::SequencerPage(Forge64Processor& processor)
     };
     addAndMakeVisible(clearBtn.get());
 
-    randBtn = std::make_unique<juce::TextButton>("RAND");
+    randBtn = std::make_unique<juce::TextButton>("RANDOM");
     ui::styleButton(*randBtn);
-    randBtn->setLookAndFeel(&compactBtnLnF);
     randBtn->setTooltip("Randomize selected track (Shift+click to randomize all 8 tracks)");
     randBtn->onClick = [this]
     {
@@ -1489,22 +1279,20 @@ SequencerPage::SequencerPage(Forge64Processor& processor)
     {
         auto pb = std::make_unique<PageNavBtn>(pNames[p]);
         ui::styleButton(*pb);
-        pb->setLookAndFeel(&compactBtnLnF);
         pb->setTooltip("Steps " + juce::String(p * 16 + 1) + "-" + juce::String((p + 1) * 16) + " (Right-click to Copy/Paste/Duplicate)");
         pb->onRightClick = [this, p](const juce::MouseEvent& e) { showPageContextMenu(p, e); };
         pb->onClick = [this, p]
         {
             seq.setPage(p);
             for (int i = 0; i < 4; ++i)
-                pageBtns[(size_t) i]->setColour(juce::TextButton::buttonColourId,
-                    (i == p) ? ui::accent() : ui::panelHi());
+                pageBtns[(size_t) i]->setToggleState(i == p, juce::dontSendNotification);
             for (auto& tl : trackLanes)
                 if (tl != nullptr) tl->updatePage(p);
         };
         addAndMakeVisible(pb.get());
         pageBtns[(size_t) p] = std::move(pb);
     }
-    pageBtns[0]->setColour(juce::TextButton::buttonColourId, ui::accent());
+    pageBtns[0]->setToggleState(true, juce::dontSendNotification);
 
     // Pattern Container
     patternContainer = std::make_unique<juce::Component>();
@@ -1539,8 +1327,10 @@ SequencerPage::SequencerPage(Forge64Processor& processor)
     songViewport = std::make_unique<juce::Viewport>();
     songContainer->addAndMakeVisible(songViewport.get());
 
-    songContainer->setVisible(false);
     addChildComponent(songContainer.get());
+    // The page is built again each time it opens: show the mode that is on
+    songContainer->setVisible(seq.getPlayMode() == StepSequencer::MODE_SONG);
+    patternContainer->setVisible(seq.getPlayMode() != StepSequencer::MODE_SONG);
 
     // P-Lock Popover
     pLockPopover = std::make_unique<PLockPopover>(*this);
@@ -1554,26 +1344,6 @@ SequencerPage::SequencerPage(Forge64Processor& processor)
 SequencerPage::~SequencerPage()
 {
     stopTimer();
-    for (auto& b : patternBtns) if (b != nullptr) b->setLookAndFeel(nullptr);
-    for (auto& b : pageBtns)    if (b != nullptr) b->setLookAndFeel(nullptr);
-    if (velLockBtn != nullptr)   velLockBtn->setLookAndFeel(nullptr);
-    if (probLockBtn != nullptr)  probLockBtn->setLookAndFeel(nullptr);
-    if (microLockBtn != nullptr) microLockBtn->setLookAndFeel(nullptr);
-    if (pitchLockBtn != nullptr) pitchLockBtn->setLookAndFeel(nullptr);
-    if (decayLockBtn != nullptr) decayLockBtn->setLookAndFeel(nullptr);
-    if (driveLockBtn != nullptr) driveLockBtn->setLookAndFeel(nullptr);
-    if (levelLockBtn != nullptr) levelLockBtn->setLookAndFeel(nullptr);
-    if (panLockBtn != nullptr)   panLockBtn->setLookAndFeel(nullptr);
-    if (ratchetLockBtn) ratchetLockBtn->setLookAndFeel(nullptr);
-    if (conditionLockBtn) conditionLockBtn->setLookAndFeel(nullptr);
-    fillBtn.setLookAndFeel(nullptr);
-    if (saveSeqBtn != nullptr)   saveSeqBtn->setLookAndFeel(nullptr);
-    if (copyBtn != nullptr)      copyBtn->setLookAndFeel(nullptr);
-    if (pasteBtn != nullptr)     pasteBtn->setLookAndFeel(nullptr);
-    if (clearBtn != nullptr)     clearBtn->setLookAndFeel(nullptr);
-    if (randBtn != nullptr)      randBtn->setLookAndFeel(nullptr);
-    if (playBtn != nullptr)      playBtn->setLookAndFeel(nullptr);
-    if (modeBtn != nullptr)      modeBtn->setLookAndFeel(nullptr);
 }
 
 void SequencerPage::showPageContextMenu(int pageIdx, const juce::MouseEvent& e)
@@ -1600,6 +1370,7 @@ void SequencerPage::showPageContextMenu(int pageIdx, const juce::MouseEvent& e)
     menu.addItem(15, "Clear Page (All 8 Tracks)");
 
     juce::Component::SafePointer<SequencerPage> safeThis(this);
+    menu.setLookAndFeel(&getLookAndFeel());
     menu.showMenuAsync(juce::PopupMenu::Options().withTargetScreenArea(juce::Rectangle<int>(e.getScreenX(), e.getScreenY(), 1, 1)),
         [safeThis, selTrk, pageIdx](int res)
         {
@@ -1636,8 +1407,7 @@ void SequencerPage::timerCallback()
         lastPatternVersion = curVer;
         for (int i = 0; i < 16; ++i)
             if (patternBtns[(size_t) i] != nullptr)
-                patternBtns[(size_t) i]->setColour(juce::TextButton::buttonColourId,
-                    (i == curPat) ? ui::accent() : ui::panelHi());
+                patternBtns[(size_t) i]->setToggleState(i == curPat, juce::dontSendNotification);
         refreshFromSequencer();
     }
     const int curPg = seq.getPage();
@@ -1646,12 +1416,27 @@ void SequencerPage::timerCallback()
         lastActivePage = curPg;
         for (int i = 0; i < 4; ++i)
             if (pageBtns[(size_t) i] != nullptr)
-                pageBtns[(size_t) i]->setColour(juce::TextButton::buttonColourId,
-                    (i == curPg) ? ui::accent() : ui::panelHi());
+                pageBtns[(size_t) i]->setToggleState(i == curPg, juce::dontSendNotification);
         for (auto& tl : trackLanes)
             if (tl != nullptr) tl->updatePage(curPg);
     }
-    repaint();
+
+    const bool running = seq.isPlaying();
+    playBtn->setButtonText(running ? "STOP" : "PLAY");
+    playBtn->setToggleState(running, juce::dontSendNotification);
+    if (const int track = seq.selectedTrackIndex(); track != lastSelectedTrack)
+    {
+        lastSelectedTrack = track;
+        repaint();
+    }
+    if (patternContainer->isShowing())
+        for (auto& lane : trackLanes)
+            lane->refreshPlayhead();
+    else if (const int block = running ? seq.getSongBlockIndex() : -1; block != lastSongBlock)
+    {
+        lastSongBlock = block;
+        songContainer->repaint();
+    }
 }
 
 void SequencerPage::refreshFromSequencer()
@@ -1702,6 +1487,7 @@ void SequencerPage::showLockContextMenu(StepLockViewMode mode, juce::Component* 
     for (int percent : { 10, 25, 50, 75, 100 })
         amounts.addItem(100 + percent, juce::String(percent) + "%");
     menu.addSubMenu("Random locks", amounts);
+    menu.setLookAndFeel(&getLookAndFeel());
     menu.showMenuAsync(juce::PopupMenu::Options().withTargetComponent(button),
         [self = juce::Component::SafePointer<SequencerPage>(this), mode, patternIndex, trackIndex](int result)
         {
@@ -1723,40 +1509,13 @@ void SequencerPage::showLockContextMenu(StepLockViewMode mode, juce::Component* 
 void SequencerPage::setLockViewMode(StepLockViewMode mode)
 {
     lockViewMode = mode;
-    if (velLockBtn != nullptr)
-        velLockBtn->setColour(juce::TextButton::buttonColourId,
-            (mode == LOCK_VIEW_VELOCITY) ? ui::accent() : ui::panelHi());
-
-    if (probLockBtn != nullptr)
-        probLockBtn->setColour(juce::TextButton::buttonColourId,
-            (mode == LOCK_VIEW_PROBABILITY) ? juce::Colour(0xFF00BFA5) : ui::panelHi());
-
-    if (microLockBtn != nullptr)
-        microLockBtn->setColour(juce::TextButton::buttonColourId,
-            (mode == LOCK_VIEW_MICROTIMING) ? juce::Colour(0xFFA826E8) : ui::panelHi());
-
-    if (pitchLockBtn != nullptr)
-        pitchLockBtn->setColour(juce::TextButton::buttonColourId,
-            (mode == LOCK_VIEW_PITCH) ? juce::Colour(0xFF2979FF) : ui::panelHi());
-
-    if (decayLockBtn != nullptr)
-        decayLockBtn->setColour(juce::TextButton::buttonColourId,
-            (mode == LOCK_VIEW_DECAY) ? juce::Colour(0xFF00E676) : ui::panelHi());
-
-    if (driveLockBtn != nullptr)
-        driveLockBtn->setColour(juce::TextButton::buttonColourId,
-            (mode == LOCK_VIEW_DRIVE) ? juce::Colour(0xFFFF3D00) : ui::panelHi());
-
-    if (levelLockBtn != nullptr)
-        levelLockBtn->setColour(juce::TextButton::buttonColourId,
-            (mode == LOCK_VIEW_LEVEL) ? juce::Colour(0xFFFFD600) : ui::panelHi());
-
-    if (conditionLockBtn) conditionLockBtn->setColour(juce::TextButton::buttonColourId, mode == LOCK_VIEW_CONDITION ? juce::Colour(0xFF5B7BE8) : ui::panelHi());
-    if (ratchetLockBtn) ratchetLockBtn->setColour(juce::TextButton::buttonColourId, mode == LOCK_VIEW_RATCHET ? juce::Colour(0xFF00BCD4) : ui::panelHi());
-    if (panLockBtn != nullptr)
-        panLockBtn->setColour(juce::TextButton::buttonColourId,
-            (mode == LOCK_VIEW_PAN) ? juce::Colour(0xFFE040FB) : ui::panelHi());
-
+    const std::pair<juce::TextButton*, StepLockViewMode> buttons[] = {
+        { velLockBtn.get(), LOCK_VIEW_VELOCITY }, { probLockBtn.get(), LOCK_VIEW_PROBABILITY }, { microLockBtn.get(), LOCK_VIEW_MICROTIMING },
+        { pitchLockBtn.get(), LOCK_VIEW_PITCH }, { decayLockBtn.get(), LOCK_VIEW_DECAY }, { driveLockBtn.get(), LOCK_VIEW_DRIVE },
+        { levelLockBtn.get(), LOCK_VIEW_LEVEL }, { panLockBtn.get(), LOCK_VIEW_PAN }, { ratchetLockBtn.get(), LOCK_VIEW_RATCHET },
+        { conditionLockBtn.get(), LOCK_VIEW_CONDITION } };
+    for (const auto& [button, shows] : buttons)
+        button->setToggleState(shows == mode, juce::dontSendNotification);
     repaint();
 }
 
@@ -1765,70 +1524,63 @@ void SequencerPage::resized()
     const int w = getWidth();
     const int h = getHeight();
 
-    // Row 1 (y = 5, height = 24): Transport, Mode, Groove, Presets, Lock Modes, Pages
-    int r1x = 6;
-    modeBtn->setBounds(r1x, 5, 84, 24);    r1x += 88;
-    playBtn->setBounds(r1x, 5, 44, 24);    r1x += 48;
-    swingSlider->setBounds(r1x, 5, 50, 24); r1x += 54;
-    presetCombo->setBounds(r1x, 5, 114, 24); r1x += 118;
-    if (saveSeqBtn != nullptr) { saveSeqBtn->setBounds(r1x, 5, 42, 24); r1x += 46; }
+    auto bar = juce::Rectangle<int>(8, 6, w - 16, 24);
+    const auto place = [&bar](juce::Component& c, int width, int gap = 4) { c.setBounds(bar.removeFromLeft(width)); bar.removeFromLeft(gap); };
 
-    r1x = 6;
-    if (lockModeLabel != nullptr) { lockModeLabel->setBounds(r1x, 61, 36, 24); r1x += 38; }
-    if (ratchetLockBtn) { ratchetLockBtn->setBounds(r1x, 61, 40, 24); r1x += 42; }
-    if (conditionLockBtn) { conditionLockBtn->setBounds(r1x, 61, 38, 24); r1x += 40; }
-    if (velLockBtn != nullptr)    { velLockBtn->setBounds(r1x, 61, 28, 24);    r1x += 30; }
-    if (probLockBtn != nullptr)   { probLockBtn->setBounds(r1x, 61, 34, 24);   r1x += 36; }
-    if (microLockBtn != nullptr)  { microLockBtn->setBounds(r1x, 61, 34, 24);  r1x += 36; }
-    if (pitchLockBtn != nullptr)  { pitchLockBtn->setBounds(r1x, 61, 38, 24);  r1x += 40; }
-    if (decayLockBtn != nullptr)  { decayLockBtn->setBounds(r1x, 61, 40, 24);  r1x += 42; }
-    if (driveLockBtn != nullptr)  { driveLockBtn->setBounds(r1x, 61, 38, 24);  r1x += 40; }
-    if (levelLockBtn != nullptr)  { levelLockBtn->setBounds(r1x, 61, 38, 24);  r1x += 40; }
-    if (panLockBtn != nullptr)    { panLockBtn->setBounds(r1x, 61, 30, 24);    r1x += 32; }
-
-    const int tileW = juce::jlimit(60, 140, (w - r1x - 64) / 2);
-    audioTile->setBounds(w - 6 - tileW, 61, tileW, 24);
-    midiTile->setBounds(audioTile->getX() - 4 - tileW, 61, tileW, 24);
-    fillBtn.setBounds(midiTile->getX() - 48, 61, 42, 24);
-
-    // Page Buttons on Row 1 (Right-aligned)
-    const int pageBtnW = 34;
-    int px = w - 6 - 4 * (pageBtnW + 3);
-    for (int p = 0; p < 4; ++p)
+    // How it plays, presets, and which 16 steps
+    for (int p = 3; p >= 0; --p)
     {
-        pageBtns[(size_t) p]->setBounds(px, 5, pageBtnW, 24);
-        px += pageBtnW + 3;
+        pageBtns[(size_t) p]->setBounds(bar.removeFromRight(46));
+        bar.removeFromRight(4);
     }
+    place(*modeBtn, 104);
+    place(*playBtn, 50, 12);
+    place(*swingLabel, 44, 0);
+    place(*swingSlider, 116, 12);
+    saveSeqBtn->setBounds(bar.removeFromRight(56).withTrimmedRight(10));
+    presetCombo->setBounds(bar.withTrimmedRight(4));
 
-    // Row 2 (y = 33, height = 24): Pattern Selection & Action Buttons
-    int r2x = 6;
-    if (patternBarLabel != nullptr)
+    // Patterns
+    bar = { 8, 36, w - 16, 24 };
+    place(*patternBarLabel, 58, 0);
+    fillBtn.setBounds(bar.removeFromRight(46));
+    bar.removeFromRight(12);
+    for (auto* b : { randBtn.get(), clearBtn.get(), pasteBtn.get(), copyBtn.get() })
     {
-        patternBarLabel->setBounds(r2x, 33, 34, 24);
-        r2x += 36;
+        b->setBounds(bar.removeFromRight(b == randBtn.get() ? 60 : 50));
+        bar.removeFromRight(4);
     }
-
-    // 16 hardware-style pattern buttons (each 24px wide)
-    const int patBtnW = 24;
+    bar.removeFromRight(8);
     for (int p = 0; p < 16; ++p)
+        patternBtns[(size_t) p]->setBounds(bar.getX() + bar.getWidth() * p / 16, bar.getY(), bar.getWidth() * (p + 1) / 16 - bar.getWidth() * p / 16 - 3, 24);
+
+    // What the steps show, and the clips to drag out
+    bar = { 8, 66, w - 16, 24 };
+    place(*lockModeLabel, 42, 0);
+    const int tileW = juce::jlimit(110, 170, (bar.getWidth() - 10 * 50 - 12) / 2);
+    audioTile->setBounds(bar.removeFromRight(tileW));
+    bar.removeFromRight(4);
+    midiTile->setBounds(bar.removeFromRight(tileW));
+    bar.removeFromRight(12);
+    juce::TextButton* views[] = { velLockBtn.get(), probLockBtn.get(), microLockBtn.get(), pitchLockBtn.get(), decayLockBtn.get(),
+                                  driveLockBtn.get(), levelLockBtn.get(), panLockBtn.get(), ratchetLockBtn.get(), conditionLockBtn.get() };
+    int letters = 0, used = 0;
+    for (auto* b : views) letters += b->getButtonText().length() + 3;
+    const int from = bar.getX(), space = bar.getWidth();
+    for (auto* b : views)
     {
-        patternBtns[(size_t) p]->setBounds(r2x, 33, patBtnW, 24);
-        r2x += patBtnW + 2;
+        const int x0 = from + space * used / letters;
+        used += b->getButtonText().length() + 3;
+        b->setBounds(x0, bar.getY(), from + space * used / letters - x0 - 3, 24);
     }
-    r2x += 6;
 
-    copyBtn->setBounds(r2x, 33, 38, 24);  r2x += 41;
-    pasteBtn->setBounds(r2x, 33, 40, 24); r2x += 43;
-    clearBtn->setBounds(r2x, 33, 42, 24); r2x += 45;
-    randBtn->setBounds(r2x, 33, 38, 24);
-
-    // Pattern Mode container (starting below row 2 at y = 62)
-    const int topMargin = 90;
-    patternContainer->setBounds(6, topMargin, w - 12, h - topMargin - 6);
-    const int laneH = (h - topMargin - 10) / 8;
-    for (int t = 0; t < 8; ++t)
-        if (trackLanes[(size_t) t] != nullptr)
-            trackLanes[(size_t) t]->setBounds(0, t * laneH, w - 12, laneH);
+    const int topMargin = 96;
+    patternContainer->setBounds(8, topMargin, w - 16, h - topMargin - 6);
+    for (int track = 0; track < 8; ++track)
+    {
+        const int y0 = patternContainer->getHeight() * track / 8, y1 = patternContainer->getHeight() * (track + 1) / 8;
+        trackLanes[(size_t) track]->setBounds(0, y0, patternContainer->getWidth(), y1 - y0 - 2);
+    }
 
     // Song Mode
     songContainer->setBounds(8, topMargin, w - 16, h - topMargin - 8);
@@ -1852,7 +1604,7 @@ void SequencerPage::resized()
 
     // Popover overlay center
     if (pLockPopover->isVisible())
-        pLockPopover->setBounds((w - 380) / 2, (h - 430) / 2, 380, 430);
+        pLockPopover->setBounds(getLocalBounds().withSizeKeepingCentre(380, 424));
 }
 
 void SequencerPage::refreshPresetCombo()
@@ -1860,7 +1612,7 @@ void SequencerPage::refreshPresetCombo()
     if (presetCombo == nullptr) return;
     presetCombo->clear(juce::dontSendNotification);
 
-    presetCombo->addItem("--- FACTORY PRESETS ---", 900);
+    presetCombo->addItem("Factory presets", 900);
     presetCombo->setItemEnabled(900, false);
     presetCombo->addItem("4-on-the-Floor Techno", 1);
     presetCombo->addItem("Trap 808 & Rolls", 2);
@@ -1870,12 +1622,12 @@ void SequencerPage::refreshPresetCombo()
 
     auto userPresets = SequencePresetManager::getUserPresetNames();
     presetCombo->addSeparator();
-    presetCombo->addItem("--- USER PRESETS ---", 901);
+    presetCombo->addItem("Your presets", 901);
     presetCombo->setItemEnabled(901, false);
 
     if (userPresets.isEmpty())
     {
-        presetCombo->addItem("(No Saved Presets)", 902);
+        presetCombo->addItem("None saved yet", 902);
         presetCombo->setItemEnabled(902, false);
     }
     else
@@ -1887,7 +1639,7 @@ void SequencerPage::refreshPresetCombo()
     }
 
     presetCombo->addSeparator();
-    presetCombo->addItem("[+] Save Sequence...", 990);
+    presetCombo->addItem("Save Sequence...", 990);
     presetCombo->addItem("Import Sequence File...", 991);
     presetCombo->addItem("Export Sequence File...", 992);
 }

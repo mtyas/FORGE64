@@ -8,6 +8,7 @@ namespace f64 {
 CompGraphView::CompGraphView(juce::AudioProcessorValueTreeState& apvts, int padIndex)
     : vts(apvts), pad(padIndex)
 {
+    setTooltip("Drag the knee sideways for the threshold, and the right end of the line down for a higher ratio.");
     updateFromParams();
     startTimerHz(30);
 }
@@ -69,96 +70,75 @@ void CompGraphView::resized()
 
 void CompGraphView::paint(juce::Graphics& g)
 {
-    auto rc = getLocalBounds().toFloat();
-
-    // Chassis frame: smelting crucible interior
-    g.setColour(juce::Colour(0xFF0C0807));
-    g.fillRoundedRectangle(rc, 4.f);
-    g.setColour(ui::line().withAlpha(0.55f));
-    g.drawRoundedRectangle(rc, 4.f, 1.f);
-
-    const float x0 = dbToX(-60.f), y0 = dbToY(-60.f);
-    const float xMax = dbToX(0.f), yMax = dbToY(0.f);
-
-    // 1:1 Unity gain reference dashed line
-    g.setColour(ui::line().withAlpha(0.4f));
-    const float dashes[2] = { 4.f, 4.f };
-    g.drawDashedLine(juce::Line<float>(x0, y0, xMax, yMax), dashes, 2, 1.f);
-
-    // Threshold vertical line (heat reference line)
-    const float tx = dbToX(thresh);
-    const float ty = dbToY(thresh);
-    g.setColour(ui::accentGlow().withAlpha(0.32f));
-    g.drawDashedLine(juce::Line<float>(tx, 4.f, tx, (float) getHeight() - 4.f), dashes, 2, 1.f);
-
-    // Dynamic curve
-    juce::Path curve, wedge;
-    curve.startNewSubPath(x0, y0);
-    curve.lineTo(tx, ty);
-
-    // Above threshold: output = threshold + (input - threshold) / ratio
-    const float outAtMax = thresh + (0.f - thresh) / std::max(1.f, ratio);
-    const float yCompMax = dbToY(outAtMax);
-    curve.lineTo(xMax, yCompMax);
-
-    // Gain reduction wedge between unity line and compressed curve (furnace heat)
-    if (ratio > 1.05f && thresh < -1.f)
+    ui::drawWell(g, getLocalBounds().toFloat());
+    g.setColour(ui::line().withAlpha(0.7f));
+    for (float db : { -40.f, -20.f })
     {
-        wedge.startNewSubPath(tx, ty);
-        wedge.lineTo(xMax, yMax);
-        wedge.lineTo(xMax, yCompMax);
-        wedge.closeSubPath();
-        g.setGradientFill(juce::ColourGradient(ui::ember().withAlpha(0.26f), tx, ty,
-                                               ui::accentGlow().withAlpha(0.08f), xMax, yMax, false));
-        g.fillPath(wedge);
+        g.drawVerticalLine((int) dbToX(db), 4.f, (float) getHeight() - 4.f);
+        g.drawHorizontalLine((int) dbToY(db), 4.f, (float) getWidth() - 4.f);
     }
+    const juce::Point<float> start { dbToX(-60.f), dbToY(-60.f) }, unity { dbToX(0.f), dbToY(0.f) };
+    const juce::Point<float> knee { dbToX(thresh), dbToY(thresh) }, end { dbToX(0.f), dbToY(outputAtTop()) };
+    g.setColour(ui::steel());
+    const float dashes[2] = { 4.f, 4.f };
+    g.drawDashedLine({ start, unity }, dashes, 2, 1.f);
 
-    // Radiant heat bloom + Molten curve line
-    g.setColour(ui::accentGlow().withAlpha(0.35f));
-    g.strokePath(curve, juce::PathStrokeType(4.5f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
+    juce::Path wedge;
+    wedge.addTriangle(knee, unity, end);
+    g.setColour(ui::accent().withAlpha(0.16f));
+    g.fillPath(wedge);
+    juce::Path curve;
+    curve.startNewSubPath(start);
+    curve.lineTo(knee);
+    curve.lineTo(end);
     g.setColour(ui::accent());
-    g.strokePath(curve, juce::PathStrokeType(2.2f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
+    g.strokePath(curve, juce::PathStrokeType(1.8f));
+    ui::drawHandle(g, knee.translated(thresh > -1.f ? -6.f : 0.f, thresh > -1.f ? 6.f * (float) getHeight() / (float) getWidth() : 0.f), draggingThresh, ui::accentHot());
+    ui::drawHandle(g, end.translated(-3.f, 0.f), draggingRatio, ui::accentHot());
 
-    // Threshold point node (glowing molten furnace spark)
-    g.setColour(ui::accentGlow().withAlpha(0.45f));
-    g.fillEllipse(tx - 8.f, ty - 8.f, 16.f, 16.f);
-    g.setColour(ui::accentHot());
-    g.fillEllipse(tx - 4.f, ty - 4.f, 8.f, 8.f);
-    g.setColour(juce::Colour(0xFF160E0C));
-    g.drawEllipse(tx - 4.f, ty - 4.f, 8.f, 8.f, 1.f);
-
-    // Readout caption
-    g.setFont(uiFont(9.f, true));
-    g.setColour(ui::accentHot().withAlpha(0.85f));
-    g.drawText("RATIO 1:" + juce::String(ratio, 1), rc.reduced(8.f), juce::Justification::topRight);
+    g.setFont(uiFont(10.5f));
+    g.setColour(ui::dim());
+    g.drawText(ratio < 1.02f ? juce::String("No compression") : juce::String(ratio, 1) + ":1 above " + juce::String(thresh > -0.05f ? 0.f : thresh, 1) + " dB",
+               getLocalBounds().reduced(7, 4), juce::Justification::topLeft);
 }
+
+float CompGraphView::outputAtTop() const { return thresh - thresh / juce::jmax(1.f, ratio); }
 
 void CompGraphView::mouseDown(const juce::MouseEvent& e)
 {
-    const float tx = dbToX(thresh);
-    const float ty = dbToY(thresh);
-    if (std::hypot(e.x - tx, e.y - ty) < 16.f || std::abs(e.x - tx) < 10.f)
-        draggingThresh = true;
+    if (e.mods.isPopupMenu())
+        return;
+    const float toEnd = juce::Point<float>(dbToX(0.f), dbToY(outputAtTop())).getDistanceFrom(e.position);
+    const float toKnee = std::abs(e.position.x - dbToX(thresh));
+    draggingRatio = toEnd < 14.f && thresh < -1.f;
+    draggingThresh = ! draggingRatio && toKnee < 16.f;
+    if (draggingRatio || draggingThresh)
+        move = std::make_unique<ui::GraphMove>(std::initializer_list<juce::AudioProcessorParameter*> {
+            vts.getParameter(padParamId(pad, draggingRatio ? "crat" : "cthr")) });
+    repaint();
 }
 
 void CompGraphView::mouseDrag(const juce::MouseEvent& e)
 {
-    if (! draggingThresh)
-        return;
-
-    thresh = juce::jlimit(-60.f, 0.f, xToDb((float) e.x));
-    if (auto* p = vts.getParameter(padParamId(pad, "cthr")))
-        p->setValueNotifyingHost(p->convertTo0to1(thresh));
-
-    if (onParamsChanged)
-        onParamsChanged();
-
-    repaint();
+    const auto set = [this](const char* id, float value)
+    {
+        if (auto* p = vts.getParameter(padParamId(pad, id)))
+            p->setValueNotifyingHost(p->convertTo0to1(value));
+        if (onParamsChanged)
+            onParamsChanged();
+        repaint();
+    };
+    if (draggingThresh)
+        set("cthr", thresh = juce::jlimit(-60.f, 0.f, xToDb(e.position.x)));
+    else if (draggingRatio)
+        set("crat", ratio = juce::jlimit(1.f, 20.f, -thresh / juce::jmax(0.01f, yToDb(e.position.y) - thresh)));
 }
 
 void CompGraphView::mouseUp(const juce::MouseEvent&)
 {
-    draggingThresh = false;
+    draggingThresh = draggingRatio = false;
+    move.reset();
+    repaint();
 }
 
 } // namespace f64

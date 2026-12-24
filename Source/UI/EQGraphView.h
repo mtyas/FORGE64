@@ -1,9 +1,10 @@
 #pragma once
 #include <JuceHeader.h>
+#include "UICommon.h"
 
 namespace f64 {
 
-class EQGraphView : public juce::Component, private juce::Timer
+class EQGraphView : public juce::Component, public juce::SettableTooltipClient, private juce::Timer
 {
 public:
     EQGraphView(juce::AudioProcessorValueTreeState& apvts, int padIndex);
@@ -16,6 +17,8 @@ public:
 
     void mouseDown(const juce::MouseEvent& e) override;
     void mouseDrag(const juce::MouseEvent& e) override;
+    void mouseDoubleClick(const juce::MouseEvent& e) override;
+    void mouseExit(const juce::MouseEvent& e) override;
     void mouseUp(const juce::MouseEvent& e) override;
     void mouseMove(const juce::MouseEvent& e) override;
 
@@ -37,7 +40,8 @@ private:
     float mf = 1000.f, mg = 0.f;
     float hf = 8000.f, hg = 0.f;
 
-    int activeNode = -1;
+    int activeNode = -1, hoverNode = -1;
+    std::unique_ptr<ui::GraphMove> move;
 };
 
 } // namespace f64

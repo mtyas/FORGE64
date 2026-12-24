@@ -125,7 +125,7 @@ void MasterFXPage::paint(juce::Graphics& g)
     const float gr = proc.getAuxManager().getMasterCompGR();
     const float meterX = (float) getWidth() - 230.f;
     auto meterRc = juce::Rectangle<float>(meterX, 58.f, 140.f, 12.f);
-    g.setColour(juce::Colour(0xFF0C0807));
+    g.setColour(juce::Colour(0xFF100E0D));
     g.fillRoundedRectangle(meterRc, 3.f);
     g.setColour(ui::line().withAlpha(0.45f));
     g.drawRoundedRectangle(meterRc, 3.f, 1.f);

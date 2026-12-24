@@ -116,14 +116,14 @@ inline juce::String formatAuxParam(int fxType, int paramIdx, float val, float sy
         case AUX_FX_CHORUS:
         case AUX_FX_FLANGER:
         case AUX_FX_PHASER:
-            if (paramIdx == 0) return juce::String(0.1f + v * 5.0f, 1) + " Hz";
+            if (paramIdx == 0) return juce::String(fxType == AUX_FX_CHORUS ? 0.2f + v * 4.0f : 0.1f + v * 5.0f, 2) + " Hz";
             if (paramIdx == 1) return juce::String((int) std::round(v * 100.f)) + " %";
             if (paramIdx == 2) return juce::String((int) std::round(v * 100.f)) + " %";
             if (paramIdx == 3) return juce::String((int) std::round(v * 100.f)) + " %";
             break;
 
         case AUX_FX_COMP:
-            if (paramIdx == 0) return juce::String(-v * 40.0f, 1) + " dB";
+            if (paramIdx == 0) return v < 0.00125f ? juce::String("0.0 dB") : juce::String(-v * 40.0f, 1) + " dB";
             if (paramIdx == 1) return juce::String(1.0f + v * 19.0f, 1) + ":1";
             if (paramIdx == 2) return juce::String((int) std::round(1.0f + v * 99.0f)) + " ms";
             if (paramIdx == 3) return juce::String((int) std::round(10.0f + v * 490.0f)) + " ms";
@@ -140,7 +140,7 @@ inline juce::String formatAuxParam(int fxType, int paramIdx, float val, float sy
             if (paramIdx == 2)
             {
                 int m = juce::jlimit(0, 2, (int) std::floor(v * 2.999f));
-                return m == 0 ? "LP" : (m == 1 ? "BP" : "HP");
+                return m == 0 ? "Low-pass" : (m == 1 ? "Band" : "High-pass");
             }
             if (paramIdx == 3) return juce::String((int) std::round(v * 100.f)) + " %";
             break;
@@ -214,6 +214,30 @@ inline juce::String formatAuxParam(int fxType, int paramIdx, float val, float sy
             return juce::String((int) std::round(v * 100.f)) + " %";
     }
     return juce::String((int) std::round(v * 100.f)) + " %";
+}
+
+// The names of an aux effect's four knobs. An empty one has no job in that effect.
+inline std::array<const char*, 4> auxFxKnobs(int fxType, bool synced)
+{
+    const char* time = synced ? "DIVISION" : "TIME";
+    switch (fxType)
+    {
+        case AUX_FX_REVERB:     return { "SIZE", "DAMP", "", "WIDTH" };
+        case AUX_FX_DELAY:
+        case AUX_FX_PINGPONG:   return { time, "FEEDBACK", "DAMP", "SYNC" };
+        case AUX_FX_DRIVE:      return { "DRIVE", "LEVEL", "", "" };
+        case AUX_FX_CHORUS:
+        case AUX_FX_FLANGER:
+        case AUX_FX_PHASER:     return { "RATE", "DEPTH", "FEEDBACK", "" };
+        case AUX_FX_COMP:       return { "THRESH", "RATIO", "ATTACK", "RELEASE" };
+        case AUX_FX_FILTER:     return { "CUTOFF", "RESO", "TYPE", "DRIVE" };
+        case AUX_FX_PLATE:      return { "DECAY", "", "DAMP", "DIFFUSE" };
+        case AUX_FX_GATED_VERB: return { "GATE", "DENSITY", "DAMP", "" };
+        case AUX_FX_TUBE:       return { "DRIVE", "BIAS", "", "" };
+        case AUX_FX_PITCH:      return { "PITCH", "FINE", "FEEDBACK", "MIX" };
+        case AUX_FX_SPRING:     return { "TENSION", "BOING", "DAMP", "MIX" };
+        default:                return { "", "", "", "" };
+    }
 }
 
 inline double parseAuxParamText(int fxType, int paramIdx, const juce::String& text, float syncParamVal)
@@ -354,6 +378,7 @@ private:
     // --- Aux FX instance state ---
     int auxGateTimer[4] = { 0 };
     float auxGateEnv[4] = { 0.f };
+    float auxCompEnv[4] = { 0.f };
     float auxShimPhase[4] = { 0.f };
     float auxPitchPh[4] = { 0.f };
     float auxModPhase[4] = { 0.f };

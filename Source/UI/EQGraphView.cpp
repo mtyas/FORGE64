@@ -8,6 +8,7 @@ namespace f64 {
 EQGraphView::EQGraphView(juce::AudioProcessorValueTreeState& apvts, int padIndex)
     : vts(apvts), pad(padIndex)
 {
+    setTooltip("Drag a point: sideways for its frequency, up and down for its gain. Double-click a point to set it to 0 dB.");
     updateFromParams();
     startTimerHz(30);
 }
@@ -108,128 +109,91 @@ void EQGraphView::resized()
 
 void EQGraphView::paint(juce::Graphics& g)
 {
-    auto rc = getLocalBounds().toFloat();
-
-    // Chassis frame: smelting crucible interior
-    g.setColour(juce::Colour(0xFF0C0807));
-    g.fillRoundedRectangle(rc, 4.f);
-    g.setColour(ui::line().withAlpha(0.55f));
-    g.drawRoundedRectangle(rc, 4.f, 1.f);
-
-    const float zeroY = gainToY(0.f);
-    const float w = rc.getWidth();
-
-    // Grid lines: 100Hz, 1kHz, 10kHz (smoked slag dividers)
-    g.setColour(ui::line().withAlpha(0.3f));
-    for (float f : { 100.f, 1000.f, 10000.f })
-    {
-        const float x = freqToX(f);
-        g.drawVerticalLine((int) x, 4.f, rc.getBottom() - 4.f);
-    }
-    // Zero dB line
-    g.setColour(ui::line().withAlpha(0.45f));
-    g.drawHorizontalLine((int) zeroY, 4.f, rc.getRight() - 4.f);
-
-    // Compute frequency response curve
-    const int numPts = getWidth() - 8;
-    if (numPts <= 4)
+    ui::drawWell(g, getLocalBounds().toFloat());
+    if (getWidth() < 16)
         return;
+    const float bottom = (float) getHeight() - 4.f, right = (float) getWidth() - 4.f, zeroY = gainToY(0.f);
+    g.setColour(ui::line().withAlpha(0.7f));
+    for (float f : { 100.f, 1000.f, 10000.f })
+        g.drawVerticalLine((int) freqToX(f), 4.f, bottom);
+    g.drawHorizontalLine((int) zeroY, 4.f, right);
 
-    juce::Path curve, fill;
-    const float qMid = 1.0f;
-
-    auto calcGainAt = [&](float f) -> float
+    // The same filters as in the pad's sound (PadChain)
+    using C = juce::dsp::IIR::Coefficients<float>;
+    constexpr double rate = 48000.0;
+    const auto low = C::makeLowShelf(rate, lf, 0.707f, juce::Decibels::decibelsToGain(lg));
+    const auto mid = C::makePeakFilter(rate, mf, 1.f, juce::Decibels::decibelsToGain(mg));
+    const auto high = C::makeHighShelf(rate, hf, 0.707f, juce::Decibels::decibelsToGain(hg));
+    juce::Path curve;
+    for (float x = 4.f; x <= right; x += 2.f)
     {
-        // Low shelf approximation
-        const float flRatio = f / lf;
-        const float gainL = lg / (1.f + flRatio * flRatio);
-
-        // Mid bell approximation
-        const float fmRatio = f / mf;
-        const float midDiff = fmRatio - 1.f / fmRatio;
-        const float gainM = mg / (1.f + qMid * qMid * midDiff * midDiff);
-
-        // High shelf approximation
-        const float fhRatio = hf / f;
-        const float gainH = hg / (1.f + fhRatio * fhRatio);
-
-        return gainL + gainM + gainH;
-    };
-
-    bool first = true;
-    for (int x = 4; x < getWidth() - 4; ++x)
-    {
-        const float freq = xToFreq((float) x);
-        const float totalGainDb = calcGainAt(freq);
-        const float y = gainToY(totalGainDb);
-
-        if (first)
-        {
-            curve.startNewSubPath((float) x, y);
-            fill.startNewSubPath((float) x, zeroY);
-            fill.lineTo((float) x, y);
-            first = false;
-        }
-        else
-        {
-            curve.lineTo((float) x, y);
-            fill.lineTo((float) x, y);
-        }
+        const double f = xToFreq(x);
+        const double gain = low->getMagnitudeForFrequency(f, rate) * mid->getMagnitudeForFrequency(f, rate) * high->getMagnitudeForFrequency(f, rate);
+        const float y = gainToY((float) juce::Decibels::gainToDecibels(gain));
+        x <= 4.f ? curve.startNewSubPath(x, y) : curve.lineTo(x, y);
     }
-    fill.lineTo((float) (getWidth() - 4), zeroY);
+    auto fill = curve;
+    fill.lineTo(right, zeroY);
+    fill.lineTo(4.f, zeroY);
     fill.closeSubPath();
-
-    // Fill furnace heat gradient (molten gold to deep ember red)
-    g.setGradientFill(juce::ColourGradient(ui::accent().withAlpha(0.28f), 0.f, 4.f,
-                                           ui::ember().withAlpha(0.04f), 0.f, (float) getHeight(), false));
+    g.setColour(ui::accent().withAlpha(0.16f));
     g.fillPath(fill);
-
-    // Curve line: radiant heat glow + molten wire
-    g.setColour(ui::accentGlow().withAlpha(0.35f));
-    g.strokePath(curve, juce::PathStrokeType(4.5f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
     g.setColour(ui::accent());
-    g.strokePath(curve, juce::PathStrokeType(2.2f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
+    g.strokePath(curve, juce::PathStrokeType(1.8f));
 
-    // Nodes: glowing molten metal nodes with hot aura
-    auto drawNode = [&](float f, float gDb, juce::Colour col, const char* label, bool active)
+    const float freqs[] = { lf, mf, hf }, gains[] = { lg, mg, hg };
+    const int shown = activeNode >= 0 ? activeNode : hoverNode;
+    for (int i = 0; i < 3; ++i)
+        ui::drawHandle(g, { freqToX(freqs[i]), gainToY(gains[i]) }, i == shown,
+                       i == shown || std::abs(gains[i]) >= 0.05f ? ui::accentHot() : ui::dim(), juce::String(i + 1));
+    if (shown >= 0)
     {
-        const float nx = freqToX(f);
-        const float ny = gainToY(gDb);
-        const float sz = active ? 17.f : 13.f;
-
-        // Radiant heat aura
-        g.setColour(col.withAlpha(active ? 0.55f : 0.32f));
-        g.fillEllipse(nx - sz * 0.5f - 3.f, ny - sz * 0.5f - 3.f, sz + 6.f, sz + 6.f);
-
-        // Core incandescent node
-        g.setColour(col);
-        g.fillEllipse(nx - sz * 0.5f, ny - sz * 0.5f, sz, sz);
-        g.setColour(ui::accentHot());
-        g.drawEllipse(nx - sz * 0.5f, ny - sz * 0.5f, sz, sz, 1.f);
-
-        g.setColour(juce::Colour(0xFF100B09));
-        g.setFont(uiFont(8.f, true));
-        g.drawText(label, nx - sz * 0.5f, ny - sz * 0.5f, sz, sz, juce::Justification::centred);
-    };
-
-    drawNode(lf, lg, juce::Colour(0xFFFF3E14), "1", activeNode == 0); // Low: Red-hot ember
-    drawNode(mf, mg, juce::Colour(0xFFFF8800), "2", activeNode == 1); // Mid: Molten flame orange
-    drawNode(hf, hg, juce::Colour(0xFFFFD166), "3", activeNode == 2); // Hi: White-hot crucible steel
+        g.setFont(uiFont(10.5f));
+        g.setColour(ui::txt());
+        g.drawText(ui::hertzText(freqs[shown]) + "   " + (gains[shown] >= 0.05f ? "+" : "") + juce::String(std::abs(gains[shown]) < 0.05f ? 0.f : gains[shown], 1) + " dB",
+                   getLocalBounds().reduced(7, 4), juce::Justification::topRight);
+    }
 }
 
 void EQGraphView::mouseMove(const juce::MouseEvent& e)
 {
-    const int n = getNodeAt((float) e.x, (float) e.y);
-    if (n >= 0)
-        setMouseCursor(juce::MouseCursor::PointingHandCursor);
-    else
-        setMouseCursor(juce::MouseCursor::NormalCursor);
+    const int n = getNodeAt(e.position.x, e.position.y);
+    setMouseCursor(n >= 0 ? juce::MouseCursor::PointingHandCursor : juce::MouseCursor::NormalCursor);
+    if (n != hoverNode) { hoverNode = n; repaint(); }
 }
+
+void EQGraphView::mouseExit(const juce::MouseEvent&) { hoverNode = -1; repaint(); }
 
 void EQGraphView::mouseDown(const juce::MouseEvent& e)
 {
-    activeNode = getNodeAt((float) e.x, (float) e.y);
+    if (e.mods.isPopupMenu())
+        return;
+    activeNode = getNodeAt(e.position.x, e.position.y);
+    if (activeNode >= 0)
+    {
+        static const char* f[] = { "eqlf", "eqmf", "eqhf" };
+        static const char* g[] = { "eqlg", "eqmg", "eqhg" };
+        move = std::make_unique<ui::GraphMove>(std::initializer_list<juce::AudioProcessorParameter*> {
+            vts.getParameter(padParamId(pad, f[activeNode])), vts.getParameter(padParamId(pad, g[activeNode])) });
+    }
     repaint();
+}
+
+void EQGraphView::mouseDoubleClick(const juce::MouseEvent& e)
+{
+    const int n = getNodeAt(e.position.x, e.position.y);
+    if (n < 0)
+        return;
+    move.reset();
+    activeNode = -1;
+    auto* p = vts.getParameter(padParamId(pad, n == 0 ? "eqlg" : n == 1 ? "eqmg" : "eqhg"));
+    {
+        const ui::GraphMove one { p };
+        p->setValueNotifyingHost(p->convertTo0to1(0.f));
+    }
+    updateFromParams();
+    if (onParamsChanged)
+        onParamsChanged();
 }
 
 void EQGraphView::mouseDrag(const juce::MouseEvent& e)
@@ -277,6 +241,7 @@ void EQGraphView::mouseDrag(const juce::MouseEvent& e)
 void EQGraphView::mouseUp(const juce::MouseEvent&)
 {
     activeNode = -1;
+    move.reset();
     repaint();
 }
 

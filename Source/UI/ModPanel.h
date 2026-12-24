@@ -17,6 +17,10 @@ public:
     ~ConnectionList() override;
     void resized() override;
     void refresh();
+    void setPrefix(const juce::String& p) { if (p != prefix) { prefix = p; refresh(); } } // only connections to controls whose id starts so
+    int  size() const { return (int) items.size(); }
+    void paintOverChildren(juce::Graphics& g) override;                                   // the hint while the list is empty
+    std::function<void()> onChange;
 
 private:
     class Row;
@@ -47,21 +51,26 @@ public:
     void paint(juce::Graphics& g) override;
     void openSourceEditor(int slot, juce::Component* near);
     void closeInspector();
+    void setPad(int pad);                 // the pad that "This pad" stands for
+    void showSourceClass(int slotClass);  // SC_LFO ...
     ModMatrix& matrix() { return matrixRef; }
     Forge64Processor* getProcessor() const { return procPtr; }
 
 private:
     void timerCallback() override;
 
-    class SourceListModel;
     class SourceRow;
     class SourceEditorContent;
     class SourceInspectorOverlay;
 
     ModMatrix& matrixRef;
     Forge64Processor* procPtr = nullptr;
-    juce::ListBox sourceList;
-    std::unique_ptr<SourceListModel> srcModel;
+    std::vector<std::unique_ptr<SourceRow>> sources; // the tiles of the kind that is shown
+    std::vector<std::unique_ptr<juce::TextButton>> classButtons;
+    std::unique_ptr<juce::TextButton> allButton, padButton;
+    int shownClass = 0, shownPad = 0;
+    bool onlyThisPad = false;
+    void updateFilter();
     std::unique_ptr<ConnectionList> conns;
     std::unique_ptr<juce::Label> titleA, titleB;
     std::unique_ptr<SourceInspectorOverlay> inspector;

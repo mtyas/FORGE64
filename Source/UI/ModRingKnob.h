@@ -35,13 +35,23 @@ public:
     void mouseDoubleClick(const juce::MouseEvent& e) override;
     void mouseWheelMove(const juce::MouseEvent& e, const juce::MouseWheelDetails& wheel) override;
 
-    void setLabel(juce::StringRef newLabel) { label = newLabel; repaint(); }
+    // An empty label: the control has no job here, so it is not drawn and cannot be moved.
+    void setLabel(juce::StringRef newLabel);
+    // One sentence for the tooltip; the gestures are added to it.
+    void setHelp(const juce::String& text);
+    // True: this setting has no effect at the moment (its section is off). It stays usable but faint.
+    void setFaint(bool f) { if (faint != f) { faint = f; repaint(); } }
+    // Called from the window's timer: repaints only when the modulation moved.
+    void refreshModulation();
+    void typeValue();
     juce::String getLabel() const { return label; }
     double getDefaultValue() const { return getDoubleClickReturnValue(); }
 
     bool isInterestedInDragSource(const SourceDetails& details) override;
     void itemDragEnter(const SourceDetails& details) override { isDragOver = true; repaint(); }
     void itemDragExit(const SourceDetails& details) override { isDragOver = false; repaint(); }
+    void mouseEnter(const juce::MouseEvent&) override { repaint(); }
+    void mouseExit(const juce::MouseEvent&) override { repaint(); }
     void itemDropped(const SourceDetails& details) override;
 
     const juce::String dest;
@@ -49,12 +59,23 @@ public:
 private:
     void showConnMenu();
     void timerCallback() override;
+    void finishTyping(bool use);
+    juce::Rectangle<float> valueArea() const;
+    float labelHeight() const;
+    bool compact() const { return getHeight() < 58; }
+    juce::String shownText();
 
     juce::String label;
     Services& services;
     bool chip;
     bool isDragOver = false;
-    bool isWheelDragging = false;
+    bool faint = false;
+    bool moved = false;
+    float lastDragY = 0.f, lastDragX = 0.f;
+    double dragPosition = 0.0;
+    float shownModulation = 0.f;
+    std::unique_ptr<juce::Slider::ScopedDragNotification> gesture; // tells the host and Undo where a move begins and ends
+    std::shared_ptr<juce::TextEditor> typing;
 };
 
 } // namespace f64

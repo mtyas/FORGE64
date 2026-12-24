@@ -420,11 +420,11 @@ static int testBankPresetsAndLocks()
     f64::SequencerDrawer* editorDrawer = nullptr;
     auto displayedPad = [&]() -> f64::PadEditor*
     {
-        for (auto* child : pluginEditor.getChildren())
+        for (auto* child : pluginEditor.getCanvas().getChildren())
             if (auto* editor = dynamic_cast<f64::PadEditor*>(child)) return editor;
         return nullptr;
     };
-    for (auto* child : pluginEditor.getChildren())
+    for (auto* child : pluginEditor.getCanvas().getChildren())
         if (auto* component = dynamic_cast<f64::SequencerDrawer*>(child)) editorDrawer = component;
     check(editorDrawer != nullptr, "plugin editor has its sequencer drawer");
     if (editorDrawer != nullptr)

@@ -1,9 +1,10 @@
 #pragma once
 #include <JuceHeader.h>
+#include "UICommon.h"
 
 namespace f64 {
 
-class CompGraphView : public juce::Component, private juce::Timer
+class CompGraphView : public juce::Component, public juce::SettableTooltipClient, private juce::Timer
 {
 public:
     CompGraphView(juce::AudioProcessorValueTreeState& apvts, int padIndex);
@@ -27,6 +28,7 @@ private:
     float xToDb(float x) const;
     float dbToY(float db) const;
     float yToDb(float y) const;
+    float outputAtTop() const; // what a 0 dB signal comes out as
 
     juce::AudioProcessorValueTreeState& vts;
     int pad;
@@ -34,7 +36,8 @@ private:
     float thresh = 0.f;  // -60 .. 0 dB
     float ratio  = 1.f;  // 1 .. 20
 
-    bool draggingThresh = false;
+    bool draggingThresh = false, draggingRatio = false;
+    std::unique_ptr<ui::GraphMove> move;
 };
 
 } // namespace f64

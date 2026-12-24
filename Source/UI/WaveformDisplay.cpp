@@ -223,7 +223,7 @@ void WaveformDisplay::paint(juce::Graphics& g)
     ui::drawForgedPlate(g, r, 6.f, false);
 
     // Waveform viewport: deep smelting crucible interior
-    g.setColour(juce::Colour(0xFF0C0807));
+    g.setColour(juce::Colour(0xFF100E0D));
     g.fillRoundedRectangle(waveArea, 4.f);
     g.setColour(ui::line().withAlpha(0.55f));
     g.drawRoundedRectangle(waveArea, 4.f, 1.f);
@@ -249,9 +249,9 @@ void WaveformDisplay::paint(juce::Graphics& g)
         {
             const float clx0 = juce::jlimit(left, waveArea.getRight(), lx0);
             const float clx1 = juce::jlimit(left, waveArea.getRight(), lx1);
-            g.setColour(juce::Colour(0xFFFF7700).withAlpha(0.12f));
+            g.setColour(juce::Colour(0xFFD58B55).withAlpha(0.12f));
             g.fillRect(juce::Rectangle<float>(clx0, waveArea.getY(), std::max(2.f, clx1 - clx0), waveArea.getHeight()));
-            g.setColour(juce::Colour(0xFFFF9900).withAlpha(0.35f));
+            g.setColour(juce::Colour(0xFFD58B55).withAlpha(0.35f));
             if (lx0 >= left && lx0 <= waveArea.getRight()) g.drawVerticalLine((int) lx0, waveArea.getY(), waveArea.getBottom());
             if (lx1 >= left && lx1 <= waveArea.getRight()) g.drawVerticalLine((int) lx1, waveArea.getY(), waveArea.getBottom());
         }
@@ -320,8 +320,8 @@ void WaveformDisplay::paint(juce::Graphics& g)
 
     if (isLoop)
     {
-        drawMarker(loopStartFrac, juce::Colour(0xFFFFB703), "LS", false);
-        drawMarker(loopEndFrac,   juce::Colour(0xFFFFA000), "LE", false);
+        drawMarker(loopStartFrac, juce::Colour(0xFFCDAA66), "LS", false);
+        drawMarker(loopEndFrac,   juce::Colour(0xFFD58B55), "LE", false);
     }
 
     drawMarker(startFrac, ui::accentHot(), "S", true);

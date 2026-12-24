@@ -1,11 +1,12 @@
 #pragma once
 #include <JuceHeader.h>
+#include "UICommon.h"
 #include "../Engine/PadDefs.h"
 #include <functional>
 
 namespace f64 {
 
-class VCFGraphView : public juce::Component, private juce::Timer
+class VCFGraphView : public juce::Component, public juce::SettableTooltipClient, private juce::Timer
 {
 public:
     VCFGraphView(juce::AudioProcessorValueTreeState& apvts, int padIndex);
@@ -27,6 +28,7 @@ private:
     float freqToX(float freq) const;
     float xToFreq(float x) const;
     float dbToY(float db) const;
+    juce::Point<float> handle() const;
     float yToDb(float y) const;
     void updateFromMouse(const juce::MouseEvent& e);
 
@@ -39,6 +41,7 @@ private:
     float drive = 0.f;
 
     bool isDragging = false;
+    std::unique_ptr<ui::GraphMove> move;
     juce::Rectangle<float> plotArea;
 };
 

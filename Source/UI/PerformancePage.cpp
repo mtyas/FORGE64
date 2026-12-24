@@ -7,15 +7,26 @@ namespace f64 {
 // ===========================================================================
 // XYPadComponent
 // ===========================================================================
+static juce::String getParamIdFromChoice(int choiceId)
+{
+    if (choiceId >= 1 && choiceId <= kNumMacros)
+        return "m" + juce::String(choiceId - 1);
+    if (choiceId == 101) return "master";
+    if (choiceId == 102) return "revsize";
+    if (choiceId == 103) return "dlytime";
+    return {};
+}
+
 XYPadComponent::XYPadComponent(Forge64Processor& processor, const juce::String& title,
                                int defaultXMacro, int defaultYMacro)
     : proc(processor), padTitle(title)
 {
-    titleLabel = ui::makeLabel(padTitle, 12.f, ui::accentHot());
-    titleLabel->setFont(uiFont(12.f, true));
+    titleLabel = ui::makeLabel(padTitle, 11.f, ui::accent());
+    titleLabel->setFont(uiFont(11.f, true));
+    titleLabel->setBorderSize({});
     addAndMakeVisible(titleLabel.get());
 
-    xDestLabel = ui::makeLabel("X-AXIS:", 10.f, ui::dim());
+    xDestLabel = ui::makeLabel("X", 11.f, ui::dim());
     addAndMakeVisible(xDestLabel.get());
 
     xDestCombo = std::make_unique<juce::ComboBox>();
@@ -28,7 +39,7 @@ XYPadComponent::XYPadComponent(Forge64Processor& processor, const juce::String& 
     xDestCombo->setSelectedId(defaultXMacro + 1, juce::dontSendNotification);
     addAndMakeVisible(xDestCombo.get());
 
-    yDestLabel = ui::makeLabel("Y-AXIS:", 10.f, ui::dim());
+    yDestLabel = ui::makeLabel("Y", 11.f, ui::dim());
     addAndMakeVisible(yDestLabel.get());
 
     yDestCombo = std::make_unique<juce::ComboBox>();
@@ -41,19 +52,21 @@ XYPadComponent::XYPadComponent(Forge64Processor& processor, const juce::String& 
     yDestCombo->setSelectedId(defaultYMacro + 1, juce::dontSendNotification);
     addAndMakeVisible(yDestCombo.get());
 
-    springToggle = std::make_unique<juce::ToggleButton>("SPRING RETURN");
+    springToggle = std::make_unique<juce::ToggleButton>("SPRING");
     ui::styleToggle(*springToggle);
-    springToggle->setTooltip("When enabled, puck returns to center (0.5, 0.5) on release");
+    springToggle->setTooltip("The point goes back to the middle when you let go.");
     springToggle->onClick = [this]
     {
         springToCenter = springToggle->getToggleState();
-        if (speedSlider)
-            speedSlider->setEnabled(springToCenter);
+        speedLabel->setVisible(springToCenter);
+        speedSlider->setVisible(springToCenter);
+        resized();
+        repaint();
     };
     addAndMakeVisible(springToggle.get());
 
-    speedLabel = ui::makeLabel("SPD:", 9.5f, ui::dim());
-    speedLabel->setJustificationType(juce::Justification::centredRight);
+    speedLabel = ui::makeLabel("RETURN SPEED", 10.f, ui::dim());
+    
     addAndMakeVisible(speedLabel.get());
 
     speedSlider = std::make_unique<juce::Slider>();
@@ -61,23 +74,21 @@ XYPadComponent::XYPadComponent(Forge64Processor& processor, const juce::String& 
     speedSlider->setTextBoxStyle(juce::Slider::NoTextBox, false, 0, 0);
     speedSlider->setRange(0.02, 1.0, 0.01);
     speedSlider->setValue(0.20, juce::dontSendNotification);
-    speedSlider->setColour(juce::Slider::thumbColourId, ui::accent());
-    speedSlider->setColour(juce::Slider::trackColourId, ui::accent());
-    speedSlider->setColour(juce::Slider::backgroundColourId, ui::panelHi());
-    speedSlider->setTooltip("Spring Return Speed (0.02 = Slow glide, 1.0 = Instant snap)");
-    speedSlider->setEnabled(springToCenter);
+    speedSlider->setDoubleClickReturnValue(true, 0.20);
+    speedSlider->setTooltip("How fast the point goes back to the middle: left is a slow glide, right is at once.");
     addAndMakeVisible(speedSlider.get());
+    speedLabel->setVisible(false);
+    speedSlider->setVisible(false);
 
-    coordsLabel = ui::makeLabel("X: 0.50 | Y: 0.50", 10.5f, ui::accent());
-    coordsLabel->setJustificationType(juce::Justification::centredRight);
-    addAndMakeVisible(coordsLabel.get());
-
+    
     loopIndex = defaultXMacro / 2;
     auto& loop = proc.getXYLooper(loopIndex);
     xDestCombo->setSelectedId(loop.xDestination.load(), juce::dontSendNotification);
     yDestCombo->setSelectedId(loop.yDestination.load(), juce::dontSendNotification);
-    xDestCombo->onChange = [this] { proc.getXYLooper(loopIndex).xDestination.store(xDestCombo->getSelectedId()); };
-    yDestCombo->onChange = [this] { proc.getXYLooper(loopIndex).yDestination.store(yDestCombo->getSelectedId()); };
+    xDestCombo->setTooltip("What moving sideways changes.");
+    yDestCombo->setTooltip("What moving up and down changes.");
+    xDestCombo->onChange = [this] { repaint(); proc.getXYLooper(loopIndex).xDestination.store(xDestCombo->getSelectedId()); };
+    yDestCombo->onChange = [this] { repaint(); proc.getXYLooper(loopIndex).yDestination.store(yDestCombo->getSelectedId()); };
     recordButton = std::make_unique<juce::TextButton>("RECORD");
     playButton = std::make_unique<juce::TextButton>("PLAY");
     clearButton = std::make_unique<juce::TextButton>("CLEAR");
@@ -102,7 +113,9 @@ XYPadComponent::XYPadComponent(Forge64Processor& processor, const juce::String& 
     loopSpeed->setSkewFactorFromMidPoint(1.);
     loopSpeed->setValue(loop.speed.load(), juce::dontSendNotification);
     loopSpeed->setTextBoxStyle(juce::Slider::TextBoxRight, false, 48, 22);
-    loopSpeed->setTextValueSuffix("x");
+    loopSpeed->textFromValueFunction = [](double v) { return juce::String(v, 2) + "x"; };
+    loopSpeed->setDoubleClickReturnValue(true, 1.0);
+    loopSpeed->updateText();
     loopSpeed->setTooltip("Movement loop playback speed (1x = recorded speed)");
     loopSpeed->onValueChange = [this] { proc.getXYLooper(loopIndex).speed.store((float)loopSpeed->getValue()); };
     addAndMakeVisible(loopSpeed.get());
@@ -117,87 +130,74 @@ XYPadComponent::~XYPadComponent()
 
 void XYPadComponent::resized()
 {
-    auto r = getLocalBounds().reduced(6);
-    auto topRow = r.removeFromTop(24);
-    titleLabel->setBounds(topRow.removeFromLeft(140));
-    coordsLabel->setBounds(topRow.removeFromRight(120));
-
-    auto cfgRow = r.removeFromTop(24);
-    xDestLabel->setBounds(cfgRow.removeFromLeft(40));
-    xDestCombo->setBounds(cfgRow.removeFromLeft((getWidth() - 110) / 2));
-    cfgRow.removeFromLeft(6);
-    yDestLabel->setBounds(cfgRow.removeFromLeft(40));
-    yDestCombo->setBounds(cfgRow);
-    auto springRow = r.removeFromTop(24);
-    springToggle->setBounds(springRow.removeFromLeft(140));
-    speedLabel->setBounds(springRow.removeFromLeft(30));
-    speedSlider->setBounds(springRow.removeFromLeft(90));
-    auto loopRow = r.removeFromTop(26);
-    recordButton->setBounds(loopRow.removeFromLeft(68).reduced(1));
-    playButton->setBounds(loopRow.removeFromLeft(56).reduced(1));
-    clearButton->setBounds(loopRow.removeFromLeft(56).reduced(1));
-    loopSpeed->setBounds(loopRow);
-    r.removeFromTop(6);
+    auto r = getLocalBounds().reduced(10, 8);
+    auto row = r.removeFromTop(24);
+    titleLabel->setBounds(row.removeFromLeft(58));
+    const int half = row.getWidth() / 2;
+    auto x = row.removeFromLeft(half - 4);
+    row.removeFromLeft(8);
+    xDestLabel->setBounds(x.removeFromLeft(18));
+    xDestCombo->setBounds(x);
+    yDestLabel->setBounds(row.removeFromLeft(18));
+    yDestCombo->setBounds(row);
+    r.removeFromTop(5);
+    row = r.removeFromTop(24);
+    recordButton->setBounds(row.removeFromLeft(62));
+    row.removeFromLeft(3);
+    playButton->setBounds(row.removeFromLeft(48));
+    row.removeFromLeft(3);
+    clearButton->setBounds(row.removeFromLeft(52));
+    row.removeFromLeft(8);
+    springToggle->setBounds(row.removeFromRight(76));
+    row.removeFromRight(6);
+    loopSpeed->setBounds(row);
+    if (springToCenter)
+    {
+        r.removeFromTop(5);
+        row = r.removeFromTop(20);
+        speedLabel->setBounds(row.removeFromLeft(96));
+        speedSlider->setBounds(row);
+    }
+    r.removeFromTop(7);
     padArea = r.toFloat();
 }
 
 void XYPadComponent::paint(juce::Graphics& g)
 {
-    ui::drawForgedPlate(g, getLocalBounds().toFloat(), 6.f, false);
-
+    ui::drawForgedPlate(g, getLocalBounds().toFloat().reduced(0.5f), 6.f, false);
     if (padArea.isEmpty()) return;
+    ui::drawWell(g, padArea);
 
-    // Inner Touchpad Well
-    g.setColour(juce::Colour(0xFF0D0907));
-    g.fillRoundedRectangle(padArea, 4.f);
-    g.setColour(ui::line());
-    g.drawRoundedRectangle(padArea, 4.f, 1.f);
-
-    // Subtle Grid lines
-    g.setColour(juce::Colour(0xFFFF6600).withAlpha(0.08f));
+    const auto well = padArea.reduced(1.f);
     for (int i = 1; i < 4; ++i)
     {
-        float gx = padArea.getX() + padArea.getWidth() * (i / 4.f);
-        g.drawVerticalLine((int) gx, padArea.getY(), padArea.getBottom());
-        float gy = padArea.getY() + padArea.getHeight() * (i / 4.f);
-        g.drawHorizontalLine((int) gy, padArea.getX(), padArea.getRight());
+        g.setColour(ui::line().withAlpha(i == 2 ? 1.f : 0.5f));
+        g.drawVerticalLine((int) (well.getX() + well.getWidth() * (float) i / 4.f), well.getY(), well.getBottom());
+        g.drawHorizontalLine((int) (well.getY() + well.getHeight() * (float) i / 4.f), well.getX(), well.getRight());
     }
+    const juce::Point<float> at { padArea.getX() + puckX * padArea.getWidth(), padArea.getBottom() - puckY * padArea.getHeight() };
+    g.setColour(ui::accent().withAlpha(isDragging ? 0.7f : 0.4f));
+    g.drawVerticalLine((int) at.x, well.getY(), well.getBottom());
+    g.drawHorizontalLine((int) at.y, well.getX(), well.getRight());
 
-    // Center Crosshair
-    float cx = padArea.getCentreX();
-    float cy = padArea.getCentreY();
-    g.setColour(ui::accent().withAlpha(0.2f));
-    g.drawVerticalLine((int) cx, padArea.getY(), padArea.getBottom());
-    g.drawHorizontalLine((int) cy, padArea.getX(), padArea.getRight());
-
-    // Compute puck position
-    float px = padArea.getX() + puckX * padArea.getWidth();
-    float py = padArea.getBottom() - puckY * padArea.getHeight();
-
-    // Crosshairs leading to puck
-    g.setColour(ui::accent().withAlpha(isDragging ? 0.45f : 0.22f));
-    g.drawVerticalLine((int) px, padArea.getY(), padArea.getBottom());
-    g.drawHorizontalLine((int) py, padArea.getX(), padArea.getRight());
-
-    // Puck Glow
-    float glowR = isDragging ? 32.f : 20.f;
-    juce::ColourGradient grad(ui::accentHot().withAlpha(isDragging ? 0.5f : 0.25f), px, py,
-                             ui::accentHot().withAlpha(0.f), px, py, true);
-    grad.addColour(0.4, ui::accent().withAlpha(isDragging ? 0.3f : 0.12f));
-    grad.addColour(1.0, juce::Colour(0x00000000));
-    g.setGradientFill(grad);
-    g.fillEllipse(px - glowR, py - glowR, glowR * 2.f, glowR * 2.f);
-
-    // Puck Body
-    float bodyR = isDragging ? 9.f : 7.5f;
-    g.setColour(ui::panelHi());
-    g.fillEllipse(px - bodyR, py - bodyR, bodyR * 2.f, bodyR * 2.f);
-    g.setColour(ui::accentHot());
-    g.drawEllipse(px - bodyR, py - bodyR, bodyR * 2.f, bodyR * 2.f, 2.f);
-
-    // Puck center dot
-    g.setColour(juce::Colours::white);
-    g.fillEllipse(px - 2.5f, py - 2.5f, 5.f, 5.f);
+    // What each direction does, with its value
+    const auto percent = [](float v) { return "   " + juce::String(juce::roundToInt(v * 100.f)) + "%"; };
+    auto text = padArea.reduced(8.f, 6.f);
+    g.setFont(uiFont(11.f));
+    g.setColour(ui::dim());
+    g.drawText(xDestCombo->getText() + percent(puckX), text, juce::Justification::bottomRight);
+    g.drawText(yDestCombo->getText() + percent(puckY), text, juce::Justification::topLeft);
+    const auto& recorder = proc.getXYLooper(loopIndex);
+    if (recorder.recording.load() || recorder.playing.load() || recordButton->getToggleState())
+    {
+        g.setColour(recorder.playing.load() ? ui::accentHot() : juce::Colour(0xFFC25A50));
+        g.drawText(recorder.playing.load() ? "Loop " + juce::String(recorder.size() / 30.0, 1) + " s"
+                   : recorder.recording.load() ? "Recording " + juce::String(recorder.size() / 30.0, 1) + " s" : juce::String("Press and move to record"),
+                   text, juce::Justification::topRight);
+    }
+    ui::drawHandle(g, at, isDragging, ui::accentHot());
+    g.setColour(ui::accentHot().withAlpha(0.6f));
+    g.drawEllipse(juce::Rectangle<float>(18.f, 18.f).withCentre(at), 1.2f);
 }
 
 void XYPadComponent::mouseDown(const juce::MouseEvent& e)
@@ -206,6 +206,10 @@ void XYPadComponent::mouseDown(const juce::MouseEvent& e)
     {
         proc.getXYLooper(loopIndex).playing.store(false);
         isDragging = true;
+        move.reset();
+        auto& params = proc.getAPVTS();
+        move = std::make_unique<ui::GraphMove>(std::initializer_list<juce::AudioProcessorParameter*> {
+            params.getParameter(getParamIdFromChoice(xDestCombo->getSelectedId())), params.getParameter(getParamIdFromChoice(yDestCombo->getSelectedId())) });
         updateFromMouse(e);
         if (recordButton->getToggleState()) proc.getXYLooper(loopIndex).start(puckX, puckY);
         repaint();
@@ -237,6 +241,8 @@ void XYPadComponent::mouseUp(const juce::MouseEvent& /*e*/)
                 applyPuckToParams();
             }
         }
+        if (! springToCenter || recorder.playing.load())
+            move.reset(); // with the spring, the move ends when the point is back
         repaint();
     }
 }
@@ -248,21 +254,7 @@ void XYPadComponent::updateFromMouse(const juce::MouseEvent& e)
     puckX = juce::jlimit(0.0f, 1.0f, (e.position.x - padArea.getX()) / padArea.getWidth());
     puckY = juce::jlimit(0.0f, 1.0f, (padArea.getBottom() - e.position.y) / padArea.getHeight());
 
-    if (coordsLabel)
-        coordsLabel->setText("X: " + juce::String(puckX, 2) + " | Y: " + juce::String(puckY, 2),
-                             juce::dontSendNotification);
-
     applyPuckToParams();
-}
-
-static juce::String getParamIdFromChoice(int choiceId)
-{
-    if (choiceId >= 1 && choiceId <= kNumMacros)
-        return "m" + juce::String(choiceId - 1);
-    if (choiceId == 101) return "master";
-    if (choiceId == 102) return "revsize";
-    if (choiceId == 103) return "dlytime";
-    return {};
 }
 
 void XYPadComponent::applyPuckToParams()
@@ -302,9 +294,6 @@ void XYPadComponent::syncPuckFromParams()
     {
         puckX = curX;
         puckY = curY;
-        if (coordsLabel)
-            coordsLabel->setText("X: " + juce::String(puckX, 2) + " | Y: " + juce::String(puckY, 2),
-                                 juce::dontSendNotification);
         repaint();
     }
 }
@@ -318,7 +307,6 @@ void XYPadComponent::timerCallback()
     if (recorder.playing.load())
     {
         puckX = recorder.x.load(); puckY = recorder.y.load();
-        coordsLabel->setText("LOOP " + juce::String(recorder.size() / 30., 1) + "s", juce::dontSendNotification);
         repaint();
         return;
     }
@@ -342,9 +330,6 @@ void XYPadComponent::timerCallback()
                 puckY += dy * factor;
             }
             applyPuckToParams();
-            if (coordsLabel)
-                coordsLabel->setText("X: " + juce::String(puckX, 2) + " | Y: " + juce::String(puckY, 2),
-                                     juce::dontSendNotification);
             repaint();
             return;
         }
@@ -352,10 +337,11 @@ void XYPadComponent::timerCallback()
 
     if (recorder.recording.load())
     {
-        coordsLabel->setText("REC " + juce::String(recorder.size() / 30., 1) + "s", juce::dontSendNotification);
         repaint();
         return;
     }
+    if (! isDragging)
+        move.reset();
     syncPuckFromParams();
 }
 
@@ -365,11 +351,12 @@ void XYPadComponent::timerCallback()
 PerformancePage::PerformancePage(Forge64Processor& processor, ModRingKnob::Services& svcs)
     : proc(processor), services(svcs)
 {
-    pageTitle = ui::makeLabel("PERFORMANCE & MACRO CONTROL", 14.f, ui::accentHot());
-    pageTitle->setFont(uiFont(14.f, true));
+    pageTitle = ui::makeLabel("MACROS", 11.f, ui::accent());
+    pageTitle->setFont(uiFont(11.f, true));
+    pageTitle->setBorderSize({});
     addAndMakeVisible(pageTitle.get());
 
-    resetMacrosBtn = std::make_unique<juce::TextButton>("RESET MACROS");
+    resetMacrosBtn = std::make_unique<juce::TextButton>("RESET");
     ui::styleButton(*resetMacrosBtn);
     resetMacrosBtn->setTooltip("Reset all 8 macros to default 50%");
     resetMacrosBtn->onClick = [this]
@@ -377,12 +364,15 @@ PerformancePage::PerformancePage(Forge64Processor& processor, ModRingKnob::Servi
         for (int i = 0; i < kNumMacros; ++i)
         {
             if (auto* p = dynamic_cast<juce::RangedAudioParameter*>(proc.getAPVTS().getParameter("m" + juce::String(i))))
+            {
+                const ui::GraphMove one { p };
                 p->setValueNotifyingHost(0.5f);
+            }
         }
     };
     addAndMakeVisible(resetMacrosBtn.get());
 
-    randomMacrosBtn = std::make_unique<juce::TextButton>("RANDOMIZE");
+    randomMacrosBtn = std::make_unique<juce::TextButton>("RANDOM");
     ui::styleButton(*randomMacrosBtn);
     randomMacrosBtn->setTooltip("Generate random creative macro settings");
     randomMacrosBtn->onClick = [this]
@@ -391,7 +381,10 @@ PerformancePage::PerformancePage(Forge64Processor& processor, ModRingKnob::Servi
         for (int i = 0; i < kNumMacros; ++i)
         {
             if (auto* p = dynamic_cast<juce::RangedAudioParameter*>(proc.getAPVTS().getParameter("m" + juce::String(i))))
+            {
+                const ui::GraphMove one { p };
                 p->setValueNotifyingHost(rnd.nextFloat() * 0.8f + 0.1f);
+            }
         }
     };
     addAndMakeVisible(randomMacrosBtn.get());
@@ -400,48 +393,56 @@ PerformancePage::PerformancePage(Forge64Processor& processor, ModRingKnob::Servi
     for (int i = 0; i < kNumMacros; ++i)
     {
         auto& slot = macroSlots[(size_t) i];
-        slot.nameEdit = std::make_unique<juce::Label>("", "MACRO " + juce::String(i + 1));
-        slot.nameEdit->setFont(uiFont(10.5f, true));
+        slot.knob = std::make_unique<ModRingKnob>("m" + juce::String(i), " ", services); // its name is the label below, which can be edited
+        slot.knob->setTitle("Macro " + juce::String(i + 1));
+        slot.knob->setHelp("Moves everything that this macro is connected to (tab MACRO of the modulation panel). Double-click its name to change it.");
+        slot.nameEdit = std::make_unique<juce::Label>("", macroName(i));
+        slot.nameEdit->setFont(uiFont(11.f, true));
+        slot.nameEdit->setBorderSize({});
+        slot.nameEdit->setMinimumHorizontalScale(0.7f);
         slot.nameEdit->setJustificationType(juce::Justification::centred);
-        slot.nameEdit->setColour(juce::Label::textColourId, ui::accent());
         slot.nameEdit->setEditable(false, true);
-        slot.nameEdit->setTooltip("Double-click to rename this macro");
-        addAndMakeVisible(slot.nameEdit.get());
-
-        slot.knob = std::make_unique<ModRingKnob>("m" + juce::String(i), "M" + juce::String(i + 1), services);
+        slot.nameEdit->setTooltip("Double-click to rename this macro. The name is saved with the project and the kit.");
+        slot.nameEdit->onTextChange = [this, i]
+        {
+            const auto text = macroSlots[(size_t) i].nameEdit->getText().trim();
+            proc.mods().sourceState(slotMacro(i)).setProperty("label", text == "Macro " + juce::String(i + 1) ? juce::String() : text, nullptr);
+            macroSlots[(size_t) i].nameEdit->setText(macroName(i), juce::dontSendNotification);
+        };
         if (auto* par = dynamic_cast<juce::RangedAudioParameter*>(proc.getAPVTS().getParameter("m" + juce::String(i))))
             slot.attachment = std::make_unique<juce::SliderParameterAttachment>(*par, *slot.knob, nullptr);
         addAndMakeVisible(slot.knob.get());
+        addAndMakeVisible(slot.nameEdit.get());
     }
 
     // Dual XY Expression Pads
-    xyPadA = std::make_unique<XYPadComponent>(proc, "EXPRESSION PAD A (M1/M2)", 0, 1);
+    xyPadA = std::make_unique<XYPadComponent>(proc, "PAD A", 0, 1);
     addAndMakeVisible(xyPadA.get());
 
-    xyPadB = std::make_unique<XYPadComponent>(proc, "EXPRESSION PAD B (M3/M4)", 2, 3);
+    xyPadB = std::make_unique<XYPadComponent>(proc, "PAD B", 2, 3);
     addAndMakeVisible(xyPadB.get());
     startTimerHz(30);
 
 }
 
+juce::String PerformancePage::macroName(int i) const
+{
+    const auto own = proc.mods().sourceState(slotMacro(i)).getProperty("label", "").toString();
+    return own.isNotEmpty() ? own : "Macro " + juce::String(i + 1);
+}
+
 void PerformancePage::paint(juce::Graphics& g)
 {
     g.fillAll(ui::bg());
-
-    auto drawCard = [&](int y, int h)
-    {
-        auto box = juce::Rectangle<float>(6.f, (float) y, (float) getWidth() - 12.f, (float) h);
-        ui::drawForgedPlate(g, box, 6.f, false);
-    };
-
-    drawCard(36, 120);  // Macro Dials plate
-    drawCard(162, juce::jmax(240, getHeight() - 168)); // Dual XY loop recorders
+    ui::drawForgedPlate(g, macroCard.toFloat(), 6.f);
 }
 
 void PerformancePage::timerCallback()
 {
     for (int k = 0; k < kNumMacros; ++k)
     {
+        if (const auto name = macroName(k); ! macroSlots[(size_t) k].nameEdit->isBeingEdited() && name != macroSlots[(size_t) k].nameEdit->getText())
+            macroSlots[(size_t) k].nameEdit->setText(name, juce::dontSendNotification);
         const float motion = proc.performanceValue(k);
         auto* parameter = proc.getAPVTS().getParameter("m" + juce::String(k));
         macroSlots[(size_t)k].knob->setValue(motion >= 0.f ? motion : parameter->getValue(), juce::dontSendNotification);
@@ -450,28 +451,24 @@ void PerformancePage::timerCallback()
 
 void PerformancePage::resized()
 {
-    const int w = getWidth();
-    auto topBar = juce::Rectangle<int>(8, 6, w - 16, 26);
-    pageTitle->setBounds(topBar.removeFromLeft(280));
-    randomMacrosBtn->setBounds(topBar.removeFromRight(90));
-    topBar.removeFromRight(8);
-    resetMacrosBtn->setBounds(topBar.removeFromRight(100));
-
-    // Macro dials in a row of 8
-    const int macroW = (w - 24) / 8;
+    auto r = getLocalBounds().reduced(8, 7);
+    macroCard = r.removeFromTop(132);
+    r.removeFromTop(7);
+    auto card = macroCard.reduced(10, 7);
+    auto head = card.removeFromTop(20);
+    randomMacrosBtn->setBounds(head.removeFromRight(66));
+    head.removeFromRight(4);
+    resetMacrosBtn->setBounds(head.removeFromRight(56));
+    pageTitle->setBounds(head);
     for (int i = 0; i < kNumMacros; ++i)
     {
-        int mx = 12 + i * macroW;
-        macroSlots[(size_t) i].nameEdit->setBounds(mx, 40, macroW - 4, 18);
-        macroSlots[(size_t) i].knob->setBounds(mx + (macroW - 68) / 2, 58, 68, 88);
+        auto cell = card.withX(card.getX() + card.getWidth() * i / kNumMacros).withWidth(card.getWidth() / kNumMacros);
+        macroSlots[(size_t) i].knob->setBounds(cell.reduced(8, 0));
+        macroSlots[(size_t) i].nameEdit->setBounds(cell.getX(), cell.getBottom() - 28, cell.getWidth(), 15);
     }
-
-    // Dual XY Pads side-by-side
-    const int padW = (w - 28) / 2;
-    xyPadA->setBounds(12, 168, padW, juce::jmax(228, getHeight() - 180));
-    xyPadB->setBounds(16 + padW, 168, padW, juce::jmax(228, getHeight() - 180));
-
-
+    xyPadA->setBounds(r.removeFromLeft((r.getWidth() - 7) / 2));
+    r.removeFromLeft(7);
+    xyPadB->setBounds(r);
 }
 
 } // namespace f64

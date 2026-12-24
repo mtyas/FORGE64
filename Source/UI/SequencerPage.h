@@ -58,7 +58,6 @@ private:
     // Header Controls
     std::unique_ptr<juce::TextButton> modeBtn;
     std::unique_ptr<juce::TextButton> playBtn;
-    std::unique_ptr<juce::Label> tempoLabel;
     std::unique_ptr<juce::Slider> swingSlider;
     std::unique_ptr<juce::Label> swingLabel;
 
@@ -107,24 +106,7 @@ private:
     std::unique_ptr<PLockPopover> pLockPopover;
     int popoverTrack = -1, popoverStep = -1;
 
-    class CompactButtonLookAndFeel : public juce::LookAndFeel_V4
-    {
-    public:
-        juce::Font getTextButtonFont(juce::TextButton&, int buttonHeight) override
-        {
-            return uiFont(juce::jlimit(8.0f, 10.5f, (float) buttonHeight * 0.44f), true);
-        }
-
-        void drawButtonText(juce::Graphics& g, juce::TextButton& button, bool, bool) override
-        {
-            auto font = getTextButtonFont(button, button.getHeight());
-            g.setFont(font);
-            g.setColour(button.findColour(button.getToggleState() ? juce::TextButton::textColourOnId : juce::TextButton::textColourOffId));
-            g.drawText(button.getButtonText(), button.getLocalBounds(), juce::Justification::centred, false);
-        }
-    };
-
-    CompactButtonLookAndFeel compactBtnLnF;
+    int lastSelectedTrack = -1, lastSongBlock = -2;
 };
 
 } // namespace f64

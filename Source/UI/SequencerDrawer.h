@@ -78,11 +78,13 @@ private:
     private:
         SequencerDrawer& owner;
         bool isHoveredTarget = false;
+        float velocityAtStart = 0.85f;
     };
 
     Forge64Processor& proc;
     StepSequencer& seq;
     bool unfolded = false;
+    int shownPlayhead = -1;
 
     // Header bar controls
     std::unique_ptr<juce::TextButton> foldToggleBtn;

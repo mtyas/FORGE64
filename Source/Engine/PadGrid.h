@@ -23,6 +23,35 @@ struct PadRuntime
     uint32_t             layerRandom = 0x5EED64u;
     std::atomic<int64_t> lastHitStamp { 0 };
     std::atomic<float>   lastVel { 0.f };
+
+    // The outline of the last hit, for the picture on the pad: loudest value of every 10 ms, as sent to the mixer
+    static constexpr int kShapeBins = 64;
+    std::array<std::atomic<float>, kShapeBins> shape {};
+    std::atomic<bool>    shapeKnown { false };
+    int64_t              shapeStamp = 0;         // the rest: the pad's render thread only
+    int                  shapeBin = kShapeBins, shapeSamples = 0;
+
+    void followShape(const float* l, const float* r, int n, int samplesPerBin)
+    {
+        if (const auto stamp = lastHitStamp.load(std::memory_order_relaxed); stamp != shapeStamp)
+        {
+            shapeStamp = stamp;
+            shapeBin = shapeSamples = 0;
+            for (auto& s : shape) s.store(0.f, std::memory_order_relaxed);
+            shapeKnown.store(true, std::memory_order_relaxed);
+        }
+        for (int i = 0; i < n && shapeBin < kShapeBins;)
+        {
+            const int run = std::min(n - i, samplesPerBin - shapeSamples);
+            float peak = shape[(size_t) shapeBin].load(std::memory_order_relaxed);
+            for (int k = i; k < i + run; ++k)
+                peak = std::max(peak, std::max(std::abs(l[k]), std::abs(r[k])));
+            shape[(size_t) shapeBin].store(peak, std::memory_order_relaxed);
+            i += run;
+            shapeSamples += run;
+            if (shapeSamples >= samplesPerBin) { shapeSamples = 0; ++shapeBin; }
+        }
+    }
     std::atomic<int>     lastNote { 60 };
     std::atomic<bool>    scriptOn { false };
     std::atomic<float>   gainTrim { 1.f };

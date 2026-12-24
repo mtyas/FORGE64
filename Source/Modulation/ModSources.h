@@ -109,6 +109,7 @@ public:
     std::atomic<bool>  uni { false };
     std::atomic<float> glide { 0.f };
     std::atomic<float> phaseOff { 0.f };
+    std::atomic<float> shownPhase { 0.f }; // for the picture
 
 private:
     void resetCycle() override { phase = 0.0; prevStep = -1; held = glideMem = 0.f; }
@@ -165,6 +166,7 @@ public:
     std::atomic<bool>  loop { false };
     std::atomic<int>   triggerPad { -1 };  // -1 = all, 0..63 = specific pad
     std::atomic<int>   triggerNote { -1 }; // -1 = any, 0..127 = specific note
+    std::atomic<float> shownPosition { -1.f }; // for the picture: stage, and how far in it. Below 0 = at rest
 
 private:
     struct Instance
@@ -233,6 +235,7 @@ public:
     std::atomic<int>   noteMask { 0x0FFF };
     std::atomic<int>   octaves { 2 };
     std::array<std::atomic<float>, 32> steps;
+    std::atomic<int>   shownStep { 0 }; // for the picture
 
 private:
     void persistSteps(); // message thread: mirror atomics into state property

@@ -5,7 +5,7 @@
 namespace f64 {
 
 // ---------------------------------------------------------------------------
-class PadGridView::PadCell : public juce::Component, public juce::DragAndDropTarget,
+class PadGridView::PadCell : public juce::Component, public juce::SettableTooltipClient, public juce::DragAndDropTarget,
                              public juce::FileDragAndDropTarget
 {
 public:
@@ -34,7 +34,9 @@ public:
         addAndMakeVisible(soloBtn);
 
         zoomBtn.setButtonText("EDIT");
-        zoomBtn.setTooltip("Open pad dashboard (or double-click pad)");
+        zoomBtn.setTooltip("Open this pad's sound, filter, EQ and effects");
+        setTooltip("Click to play: higher up is louder. Right-click for samples, layers, duck, pitch wheel and colour. "
+                   "Alt-drag onto another pad to copy it. Drop audio files here to load them.");
         ui::styleButton(zoomBtn);
         zoomBtn.onClick = [this] { owner.host.padClicked(pad); };
         addAndMakeVisible(zoomBtn);
@@ -48,9 +50,9 @@ public:
     {
         const bool m = (bool) owner.proc().grid().padState(pad).getProperty("mute", false);
         const bool s = (bool) owner.proc().grid().padState(pad).getProperty("solo", false);
-        muteBtn.setColour(juce::TextButton::buttonColourId, m ? juce::Colour(0xFFE63946) : ui::panelHi().withAlpha(0.85f));
+        muteBtn.setColour(juce::TextButton::buttonColourId, m ? juce::Colour(0xFFA84F45) : ui::panelHi());
         muteBtn.setColour(juce::TextButton::textColourOffId, m ? juce::Colours::white : ui::dim());
-        soloBtn.setColour(juce::TextButton::buttonColourId, s ? juce::Colour(0xFFFFB703) : ui::panelHi().withAlpha(0.85f));
+        soloBtn.setColour(juce::TextButton::buttonColourId, s ? juce::Colour(0xFFCDAA66) : ui::panelHi());
         soloBtn.setColour(juce::TextButton::textColourOffId, s ? juce::Colour(0xFF111111) : ui::dim());
         muteBtn.repaint();
         soloBtn.repaint();
@@ -58,148 +60,79 @@ public:
 
     void resized() override
     {
-        muteBtn.setBounds(getWidth() - 44, 4, 18, 16);
-        soloBtn.setBounds(getWidth() - 24, 4, 18, 16);
-        zoomBtn.setBounds(getWidth() - 38, getHeight() - 22, 34, 18);
+        muteBtn.setBounds(getWidth() - 50, 6, 20, 18);
+        soloBtn.setBounds(getWidth() - 27, 6, 20, 18);
+        zoomBtn.setBounds(getWidth() - 45, getHeight() - 25, 38, 18);
     }
 
     void paint(juce::Graphics& g) override
     {
         using namespace ui;
         auto& proc = owner.proc();
-        auto& grid = proc.grid();
-        const auto st = grid.padState(pad);
-
-        const auto bounds = getLocalBounds().toFloat();
-        // 1. Recessed chassis well
-        g.setColour(panel().darker(0.7f));
-        g.fillRoundedRectangle(bounds, 8.f);
-        g.setColour(juce::Colours::black.withAlpha(0.6f));
-        g.drawRoundedRectangle(bounds, 8.f, 1.0f);
-
-        auto rc = bounds.reduced(3.5f);
-        const juce::Colour base((juce::uint32) (int) st.getProperty("colour", (int) 0xFF3A6EA5));
-
-        // 1. Base frame (anvil plate groove)
-        g.setColour(ui::panel().darker(0.35f));
-        g.fillRoundedRectangle(bounds, 7.f);
-
-        // 2. Outer ambient rim
-        if (selected)
+        const auto st = proc.grid().padState(pad);
+        const auto& rt = proc.grid().runtime(pad);
+        const auto value = [&](const char* id, int fallback)
         {
-            g.setColour(accentGlow().withAlpha(0.45f));
-            g.drawRoundedRectangle(bounds.reduced(1.0f), 7.f, 3.0f);
-            g.setColour(accent());
-            g.drawRoundedRectangle(bounds.reduced(1.5f), 7.f, 2.0f);
-        }
-        else
-        {
-            g.setColour(line().withAlpha(0.65f));
-            g.drawRoundedRectangle(bounds.reduced(1.5f), 7.f, 1.2f);
-        }
+            const auto* p = proc.getAPVTS().getRawParameterValue(padParamId(pad, id));
+            return p != nullptr ? (int) std::round(p->load()) : fallback;
+        };
+        const int source = juce::jlimit(0, (int) SRC_COUNT - 1, value("src", SRC_LUA));
+        const auto sample = st.getProperty("sample", "").toString();
+        auto name = st.getProperty("name", "").toString();
+        if (name.isEmpty())
+            name = sample.isNotEmpty() ? juce::File(sample).getFileNameWithoutExtension() : juce::String(padSourceTypeName(source));
 
-        // 3. Main pad surface: Dark cast iron plate with subtle warm ember undertone
-        juce::Colour padTop = base.darker(0.55f);
-        juce::Colour padBottom = base.darker(0.82f);
-        if (selected)
-        {
-            padTop = base.darker(0.30f);
-            padBottom = base.darker(0.60f);
-        }
+        const bool silent = rt.isMuted.load() || (bool) st.getProperty("mute", false);
+        const auto colour = padDisplayColour((int) st.getProperty("colour", kAutoPadColours[0]), name).withMultipliedAlpha(silent ? 0.4f : 1.f);
+        const float hit = (float) flash * juce::jmax(0.3f, vel);
 
-        g.setGradientFill(juce::ColourGradient(padTop, rc.getX(), rc.getY(),
-                                               padBottom, rc.getX(), rc.getBottom(), false));
-        g.fillRoundedRectangle(rc, 6.f);
+        // Plate: a hit lights it up in the pad's own colour
+        const auto plate = getLocalBounds().toFloat().reduced(1.f);
+        g.setColour(panelHi().interpolatedWith(colour, 0.10f + 0.5f * hit));
+        g.fillRoundedRectangle(plate, 6.f);
+        g.setColour(selected ? accentHot() : line().brighter(isMouseOver(true) ? 0.35f : 0.1f));
+        g.drawRoundedRectangle(plate, 6.f, selected ? 1.6f : 1.f);
 
-        // Forged surface bevel line
-        g.setColour(juce::Colour(0xFFFF7700).withAlpha(selected ? 0.25f : 0.08f));
-        g.drawHorizontalLine((int) rc.getY(), rc.getX() + 4.f, rc.getRight() - 4.f);
-
-        // 4. Hit Flash: Brilliant white-hot strike bloom fading into fiery molten orange & embers!
-        if (flash > 0.01f)
-        {
-            const float flashAlpha = (float) (flash * juce::jmax(0.25f, vel));
-
-            // Outer fiery heat bloom
-            g.setColour(accentGlow().withAlpha(flashAlpha * 0.75f));
-            g.fillRoundedRectangle(rc, 6.f);
-
-            // Inner incandescent white-hot core
-            g.setColour(accentHot().withAlpha(flashAlpha * 0.9f));
-            g.fillRoundedRectangle(rc.reduced(2.f), 4.f);
-
-            // Strike halo rim
-            g.setColour(accentHot().withAlpha(flashAlpha));
-            g.drawRoundedRectangle(rc, 6.f, 2.5f);
-        }
-
-        // 5. Pad outline rim
-        g.setColour(selected ? accent() : base.withAlpha(0.6f));
-        g.drawRoundedRectangle(rc, 6.f, selected ? 2.0f : 1.0f);
-
-        // 6. Header: Coordinate & Category Pill Badge
-        const int bankIdx = pad / kPadsPerBank;
-        const char bankChar = (char) ('A' + bankIdx);
-        const juce::String padCoord = juce::String::charToString(bankChar)
-                                    + juce::String::formatted("%02d", (pad % kPadsPerBank) + 1);
-
-        auto headerRc = rc.reduced(6.f, 5.f);
-        auto topRow = headerRc.removeFromTop(18.f);
+        auto area = getLocalBounds().toFloat().reduced(9.f, 7.f);
+        auto top = area.removeFromTop(17.f);
+        auto bottom = area.removeFromBottom(18.f);
 
         g.setFont(uiFont(13.f, true));
-        g.setColour(selected ? accent().brighter(0.4f) : txt());
-        g.drawText(padCoord, topRow.removeFromLeft(36.f), juce::Justification::centredLeft);
+        g.setColour(selected ? accentHot() : txt());
+        g.drawText(padName(pad), top.removeFromLeft(32.f), juce::Justification::centredLeft);
+        g.setFont(uiFont(11.f));
+        g.setColour(dim());
+        juce::String facts = juce::MidiMessage::getMidiNoteName(juce::jlimit(0, 127, value("mnote", 36 + pad)), true, true, 3);
+        if (const int choke = value("chok", 0); choke > 0) facts << "   Choke " << choke;
+        if (const int layers = proc.grid().getNumLayers(pad); layers > 1) facts << "   " << layers << " layers";
+        g.drawFittedText(facts, top.withTrimmedRight(46.f).toNearestInt(), juce::Justification::centredLeft, 1, 0.8f);
 
-        int midiNote = juce::jmin(127, 36 + pad);
-        if (auto* p = proc.getAPVTS().getRawParameterValue(padParamId(pad, "mnote")))
-            midiNote = juce::jlimit(0, 127, (int) std::round(p->load()));
-        const juce::String noteStr = juce::MidiMessage::getMidiNoteName(midiNote, true, true, 3);
-        g.setFont(uiFont(10.f, false));
-        g.setColour(selected ? accent().brighter(0.2f) : ui::dim().brighter(0.3f));
-        g.drawText(noteStr, topRow.removeFromLeft(38.f), juce::Justification::centredLeft);
-
-        int srcType = SRC_SAMPLE;
-        if (auto* p = proc.getAPVTS().getRawParameterValue(padParamId(pad, "src")))
-            srcType = juce::jlimit(0, (int) SRC_COUNT - 1, (int) p->load());
-
-        const juce::String catName = padCategoryName(srcType);
-        topRow.removeFromRight(46.f); // Leave room for Mute & Solo buttons
-        auto badgeRc = topRow.removeFromRight(44.f).reduced(0, 1);
-        g.setColour(base.brighter(0.2f).withAlpha(0.28f));
-        g.fillRoundedRectangle(badgeRc, 4.f);
-        g.setColour(base.brighter(0.6f).withAlpha(0.85f));
-        g.drawRoundedRectangle(badgeRc, 4.f, 0.8f);
-        g.setFont(uiFont(9.f, true));
-        g.setColour(base.brighter(0.75f));
-        g.drawText(catName, badgeRc, juce::Justification::centred);
-
-        int choke = 0;
-        if (auto* p = proc.getAPVTS().getRawParameterValue(padParamId(pad, "chok")))
-            choke = (int) p->load();
-        if (choke > 0)
+        // The outline of the last hit. Before the first one: the pad's decay.
+        area.reduce(0.f, 3.f);
+        constexpr int bins = PadRuntime::kShapeBins;
+        const bool known = rt.shapeKnown.load();
+        const auto* decay = proc.getAPVTS().getRawParameterValue(padParamId(pad, "dec"));
+        const float seconds = decay != nullptr ? juce::jmax(0.02f, decay->load()) : 0.3f;
+        const float step = area.getWidth() / (float) bins;
+        juce::Path outline;
+        for (int i = 0; i < bins; ++i)
         {
-            auto chokeRc = topRow.removeFromRight(36.f).reduced(2, 1);
-            g.setFont(uiFont(8.5f, true));
-            g.setColour(ui::dim().brighter(0.2f));
-            g.drawText("CH" + juce::String(choke), chokeRc, juce::Justification::centred);
+            const float v = known ? std::sqrt(juce::jlimit(0.f, 1.f, rt.shape[(size_t) i].load(std::memory_order_relaxed)))
+                                  : 0.7f * std::exp(-(float) i * 0.01f * 2.2f / seconds);
+            const float h = juce::jmax(1.f, v * area.getHeight());
+            outline.addRectangle(area.getX() + (float) i * step, area.getCentreY() - h * 0.5f, step * 0.62f, h);
         }
+        g.setColour(colour.brighter(0.5f * hit).withMultipliedAlpha(known ? 0.9f : 0.38f));
+        g.fillPath(outline);
 
-        auto name = st.getProperty("name", "").toString();
-        const bool hasSample = st.getProperty("sample", "").toString().isNotEmpty();
-        if (name.isEmpty())
-        {
-            if (hasSample)
-                name = juce::File(st.getProperty("sample", "").toString()).getFileNameWithoutExtension();
-            else
-                name = padSourceTypeName(srcType);
-        }
-
-        auto bottomRow = headerRc.removeFromBottom(22.f);
-        bottomRow.removeFromRight(40.f); // make room for zoom button
-        g.setFont(uiFont(11.5f, true));
-        g.setColour(txt().withAlpha(0.92f));
-        g.drawText(name, bottomRow, juce::Justification::centredLeft, true);
+        bottom.removeFromRight(42.f);
+        g.setFont(uiFont(12.5f, true));
+        g.setColour(txt().withAlpha(silent ? 0.5f : 1.f));
+        g.drawFittedText(name, bottom.toNearestInt(), juce::Justification::centredLeft, 1, 0.75f);
     }
+
+    void mouseEnter(const juce::MouseEvent&) override { repaint(); }
+    void mouseExit(const juce::MouseEvent&) override { repaint(); }
 
     void mouseDown(const juce::MouseEvent& e) override
     {
@@ -246,7 +179,7 @@ public:
     bool isInterestedInDragSource(const SourceDetails& details) override
     {
         const auto d = details.description.toString();
-        return d.startsWith("f64padcopy:") || d.startsWith("f64pad:") || details.description.isArray();
+        return d.startsWith("f64padcopy:") || details.description.isArray();
     }
 
     void itemDropped(const SourceDetails& details) override
@@ -342,7 +275,7 @@ private:
         const int firstOfBank = pad / kPadsPerBank * kPadsPerBank;
         for (int p = firstOfBank; p < firstOfBank + kPadsPerBank; ++p)
             if (p != pad)
-                by.addItem(101 + p, "Pad " + juce::String(p + 1) + "  " + grid.padState(p).getProperty("name").toString(), true, runtime.duckBy.load() == p + 1);
+                by.addItem(101 + p, padName(p) + "  " + grid.padState(p).getProperty("name").toString(), true, runtime.duckBy.load() == p + 1);
         for (int i = 0; i < 4; ++i)
         {
             const auto close = [](float a, float b) { return std::abs(a - b) < 0.001f; };
@@ -367,12 +300,15 @@ private:
         menu.addSeparator();
         menu.addItem(4, "Unmute All Pads");
         menu.addItem(5, "Unsolo All Pads");
-        static const int cols[8] = { (int) 0xFF3A6EA5, (int) 0xFF3E8E5A, (int) 0xFFC2703A, (int) 0xFF8E5BC7,
-                                     (int) 0xFFC74B5B, (int) 0xFF4BB8C7, (int) 0xFFB8A63A, (int) 0xFF7A7F8A };
+        juce::PopupMenu colours;
+        const int now = (int) owner.proc().grid().padState(pad).getProperty("colour", kAutoPadColours[0]);
+        colours.addItem(18, "Automatic (by kind of sound)", true, now == kAutoPadColours[pad / kPadsPerBank]);
         for (int i = 0; i < 8; ++i)
-            menu.addItem(10 + i, "Colour " + juce::String(i + 1));
+            colours.addColouredItem(10 + i, kPadColourNames[i], padDisplayColour(kPadColours[i], {}), true, now == kPadColours[i]);
+        menu.addSubMenu("Colour", colours);
 
         juce::Component::SafePointer<PadCell> safe(this);
+        menu.setLookAndFeel(&getLookAndFeel());
         menu.showMenuAsync(juce::PopupMenu::Options().withTargetComponent(this),
                            [safe](int result)
         {
@@ -436,10 +372,10 @@ private:
                     cell.owner.proc().grid().padState(p).setProperty("solo", false, nullptr);
                 cell.owner.refreshPads();
             }
-            else if (result >= 10 && result < 18)
+            else if (result >= 10 && result <= 18)
             {
                 cell.owner.proc().grid().padState(cell.pad)
-                    .setProperty("colour", cols[result - 10], nullptr);
+                    .setProperty("colour", result == 18 ? kAutoPadColours[cell.pad / kPadsPerBank] : kPadColours[result - 10], nullptr);
                 cell.repaint();
             }
         });
@@ -564,8 +500,8 @@ void PadGridView::confirmKit(int pad, const juce::File& file)
     auto text = kit->name + " has " + juce::String((int) kit->sounds.size()) + (kit->sounds.size() == 1 ? " sound" : " sounds");
     if (kit->missing > 0)
         text << " (" << kit->missing << (kit->missing == 1 ? " sample file is missing)" : " sample files are missing)");
-    text << ". The import replaces the sounds on the pads it uses.\n\nIn order: " << (inOrder == 1 ? "PAD " + juce::String(pad + 1)
-        : "PAD " + juce::String(pad + 1) + " to PAD " + juce::String(pad + inOrder)) + ".";
+    text << ". The import replaces the sounds on the pads it uses.\n\nIn order: " << (inOrder == 1 ? padName(pad)
+        : padName(pad) + " to " + padName(juce::jmin(kNumPads - 1, pad + inOrder - 1))) + ".";
     if (byKey > 0)
         text << "\nBy MIDI key: " << byKey << (byKey == 1 ? " sound goes" : " sounds go") << " to the pads that play the keys of the kit.";
 

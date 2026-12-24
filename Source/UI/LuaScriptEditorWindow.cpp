@@ -9,7 +9,7 @@ namespace f64 {
 
 LuaScriptEditorWindow::LuaScriptEditorWindow(Forge64Processor& processor, int padIndex)
     : juce::DocumentWindow("FORGE64 // LUA DSP SCRIPT EDITOR",
-                          juce::Colour(0xFF140E0C),
+                          juce::Colour(0xFF100E0D),
                           juce::DocumentWindow::closeButton),
       proc(processor), pad(padIndex)
 {
@@ -98,7 +98,7 @@ LuaScriptEditorWindow::EditorContent::EditorContent(Forge64Processor& p, int pad
 
     aiPromptBtn = std::make_unique<juce::TextButton>("AI PROMPT");
     ui::styleButton(*aiPromptBtn);
-    aiPromptBtn->setColour(juce::TextButton::buttonColourId, juce::Colour(0xFF6E3600));
+    aiPromptBtn->setColour(juce::TextButton::buttonColourId, juce::Colour(0xFF4F382B));
     aiPromptBtn->setTooltip("Copy prompt & API guide to feed into Claude, ChatGPT, or Antigravity to generate new drum DSP scripts");
     aiPromptBtn->onClick = [this] { AIPromptHelper::showAIPromptDialog(this); };
     addAndMakeVisible(aiPromptBtn.get());
@@ -114,8 +114,8 @@ LuaScriptEditorWindow::EditorContent::EditorContent(Forge64Processor& p, int pad
     codeEditor->setReturnKeyStartsNewLine(true);
     codeEditor->setTabKeyUsedAsCharacter(true);
     codeEditor->setFont(juce::Font(juce::FontOptions(juce::Font::getDefaultMonospacedFontName(), 15.5f, juce::Font::plain)));
-    codeEditor->setColour(juce::TextEditor::backgroundColourId, juce::Colour(0xFF0C0807));
-    codeEditor->setColour(juce::TextEditor::textColourId, juce::Colour(0xFFFFE5C0));
+    codeEditor->setColour(juce::TextEditor::backgroundColourId, juce::Colour(0xFF100E0D));
+    codeEditor->setColour(juce::TextEditor::textColourId, juce::Colour(0xFFEBCFA6));
     codeEditor->setColour(juce::TextEditor::outlineColourId, ui::line());
     codeEditor->setColour(juce::TextEditor::focusedOutlineColourId, ui::accent());
     addAndMakeVisible(codeEditor.get());
@@ -168,7 +168,7 @@ void LuaScriptEditorWindow::EditorContent::setPad(int newPad)
     if (err.isEmpty())
     {
         statusLabel->setText("READY / ACTIVE", juce::dontSendNotification);
-        statusLabel->setColour(juce::Label::textColourId, juce::Colour(0xFF70E000));
+        statusLabel->setColour(juce::Label::textColourId, juce::Colour(0xFF8FAE7A));
         showInConsole("Lua DSP engine running cleanly.\nAPI: outL(i,v), outR(i,v), inL(i), inR(i), param(\"tune\"|\"decay\"|\"drive\"|\"p1\"..\"p5\"), rnd(), vel, age, trig, n, sr\n"
                       "lib: ready-made oscillators, filters and delays (see LIBRARY). watch(\"name\", value) shows a value here while the pad plays.");
     }
@@ -209,7 +209,7 @@ void LuaScriptEditorWindow::EditorContent::compileAndApply()
     if (err.isEmpty())
     {
         statusLabel->setText("COMPILED OK", juce::dontSendNotification);
-        statusLabel->setColour(juce::Label::textColourId, juce::Colour(0xFF70E000));
+        statusLabel->setColour(juce::Label::textColourId, juce::Colour(0xFF8FAE7A));
         showInConsole("Compilation successful! Script applied to Pad audio engine.\nTimestamp: " + juce::Time::getCurrentTime().formatted("%H:%M:%S"));
     }
     else
@@ -311,6 +311,7 @@ void LuaScriptEditorWindow::EditorContent::showExamples()
             safe->codeEditor->insertTextAtCaret(text);
             safe->codeEditor->grabKeyboardFocus();
         });
+    menu.setLookAndFeel(&getLookAndFeel());
     menu.showMenuAsync(juce::PopupMenu::Options().withTargetComponent(examplesBtn.get()));
 }
 
@@ -375,7 +376,7 @@ void LuaScriptEditorWindow::EditorContent::importScript()
 
 void LuaScriptEditorWindow::EditorContent::paint(juce::Graphics& g)
 {
-    g.fillAll(juce::Colour(0xFF140E0C));
+    g.fillAll(juce::Colour(0xFF100E0D));
     ui::drawForgedPlate(g, getLocalBounds().toFloat().reduced(2.f), 6.f, false);
 }
 

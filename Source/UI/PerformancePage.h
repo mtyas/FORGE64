@@ -44,7 +44,7 @@ private:
     std::unique_ptr<juce::ToggleButton> springToggle;
     std::unique_ptr<juce::Label> speedLabel;
     std::unique_ptr<juce::Slider> speedSlider;
-    std::unique_ptr<juce::Label> coordsLabel;
+    std::unique_ptr<ui::GraphMove> move;
 
     int loopIndex = 0;
     std::unique_ptr<juce::TextButton> recordButton, playButton, clearButton;
@@ -71,6 +71,8 @@ public:
 
 private:
     void timerCallback() override;
+    juce::String macroName(int index) const;
+    juce::Rectangle<int> macroCard;
     Forge64Processor& proc;
     ModRingKnob::Services& services;
 

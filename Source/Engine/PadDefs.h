@@ -61,6 +61,13 @@ inline juce::String slotName(int slot)
     }
 }
 
+// The name a source was given (macros can be renamed), else its standard one
+inline juce::String sourceName(const juce::ValueTree& state, int slot)
+{
+    const auto own = state.getProperty("label", "").toString();
+    return own.isNotEmpty() ? own : slotName(slot);
+}
+
 inline juce::String slotShortName(int slot)
 {
     switch (slotClassOf(slot))
@@ -78,12 +85,12 @@ inline juce::Colour slotColour(int slot)
 {
     switch (slotClassOf(slot))
     {
-        case SC_LFO:   return juce::Colour(0xFF3898EC); // Tempered blued steel
-        case SC_RND:   return juce::Colour(0xFFE056FD); // Heat-tint violet
-        case SC_ENV:   return juce::Colour(0xFFFF7700); // Blaze forge flame
-        case SC_SEQ:   return juce::Colour(0xFF38B000); // Sulphur green flame
-        case SC_MIDI:  return juce::Colour(0xFFFFB703); // Crucible molten gold
-        default:       return juce::Colour(0xFFFFF0A0); // White-hot incandescent iron
+        case SC_LFO:   return juce::Colour(0xFF86A6C6);
+        case SC_RND:   return juce::Colour(0xFFA992BE);
+        case SC_ENV:   return juce::Colour(0xFFD08A6A);
+        case SC_SEQ:   return juce::Colour(0xFF94AE80);
+        case SC_MIDI:  return juce::Colour(0xFFCDAF6E);
+        default:       return juce::Colour(0xFFD9D0C0);
     }
 }
 
@@ -157,6 +164,45 @@ inline const char* padCategoryName(int srcType)
     }
 }
 
+inline juce::StringArray insertFxNames()
+{
+    return { "Off", "Flanger", "Chorus", "Crusher", "Phaser", "Overdrive", "Fuzz", "Tape Echo", "Plate Reverb",
+             "Pitch Shift", "Formant", "Ring Mod", "Hall Reverb", "Chamber Reverb", "Spring Reverb", "Gated Reverb",
+             "Ping-Pong Delay", "Dub Delay", "Tube Saturator", "Wavefolder", "Freq Shifter", "Stereo Detuner" };
+}
+
+// The four knobs of each insert effect, in the order of ifx1..ifx4. "" = this effect does not use the knob.
+inline juce::StringArray insertFxKnobs(int fx)
+{
+    switch (fx)
+    {
+        case 1:  return { "RATE", "DEPTH", "FEEDBACK", "MIX" };
+        case 2:  return { "RATE", "DEPTH", "MIX", "FEEDBACK" };
+        case 3:  return { "BITS", "DOWNSMPL", "MIX", "" };
+        case 4:  return { "RATE", "DEPTH", "CENTRE", "FEEDBACK" };
+        case 5:  return { "DRIVE", "TONE", "", "MIX" };
+        case 6:  return { "GAIN", "BITE", "LOW CUT", "MIX" };
+        case 7:  return { "TIME", "FEEDBACK", "DAMP", "MIX" };
+        case 8:  return { "", "DECAY", "DAMP", "MIX" };
+        case 9:  return { "PITCH", "FINE", "FEEDBACK", "MIX" };
+        case 10: return { "VOWEL", "RESON", "BRIGHT", "MIX" };
+        case 11: return { "FREQ", "SHAPE", "DRIVE", "MIX" };
+        case 12: return { "SIZE", "DAMP", "", "MIX" };
+        case 13: return { "DECAY", "SIZE", "DAMP", "MIX" };
+        case 14: return { "TENSION", "BOING", "DAMP", "MIX" };
+        case 15: return { "GATE", "", "TONE", "MIX" };
+        case 16: return { "TIME", "FEEDBACK", "DAMP", "MIX" };
+        case 17: return { "TIME", "FEEDBACK", "CUTOFF", "MIX" };
+        case 18: return { "DRIVE", "BIAS", "TONE", "MIX" };
+        case 19: return { "FOLDS", "SYMMETRY", "SMOOTH", "MIX" };
+        case 20: return { "SHIFT", "FEEDBACK", "DIR", "MIX" };
+        case 21: return { "DETUNE", "SPREAD", "FEEDBACK", "MIX" };
+        default: return { "", "", "", "" };
+    }
+}
+
+inline juce::StringArray filterTypeNames() { return { "Off (Bypass)", "Lowpass 12dB", "Highpass 12dB", "Bandpass 12dB", "Notch 12dB" }; }
+
 struct PadParamDef { const char* base; const char* label; };
 
 // Order here defines the index used by PluginProcessor::fillPadParams - keep in sync!
@@ -213,6 +259,40 @@ inline juce::String padParamId(int pad, juce::StringRef base)
     return "p" + juce::String(pad) + "_" + base;
 }
 
+inline juce::String padName(int pad)
+{
+    return juce::String::charToString((juce::juce_wchar) ('A' + pad / kPadsPerBank)) + juce::String(pad % kPadsPerBank + 1).paddedLeft('0', 2);
+}
+
+// The colours a pad can be given. A new pad has its bank's own colour, which means "automatic": by its kind of sound.
+inline constexpr int kPadColours[8] = { (int) 0xFF3A6EA6, (int) 0xFF3E8E5B, (int) 0xFFC2703B, (int) 0xFF8E5BC8,
+                                        (int) 0xFFC74B5B, (int) 0xFF4BB8C7, (int) 0xFFB8A63A, (int) 0xFF7A7F8A };
+inline constexpr const char* kPadColourNames[8] = { "Blue", "Green", "Copper", "Violet", "Red", "Teal", "Olive", "Grey" };
+inline constexpr int kAutoPadColours[kNumBanks] = { (int) 0xFF3A6EA5, (int) 0xFF3E8E5A, (int) 0xFFC2703A, (int) 0xFF8E5BC7 };
+
+inline juce::Colour padDisplayColour(int stored, const juce::String& name)
+{
+    bool automatic = false;
+    for (int c : kAutoPadColours) automatic = automatic || c == stored;
+    if (! automatic)
+    {
+        const juce::Colour c((juce::uint32) stored);
+        return juce::Colour::fromHSV(c.getHue(), c.getSaturation() * 0.55f, juce::jlimit(0.62f, 0.78f, c.getBrightness()), 1.f);
+    }
+    const auto n = name.toLowerCase();
+    const auto has = [&n](std::initializer_list<const char*> words)
+    {
+        for (auto* w : words) if (n.contains(w)) return true;
+        return false;
+    };
+    if (has({ "kick", "bass drum", "deep bass", "bd" }))                                   return juce::Colour(0xFFC48462); // copper
+    if (has({ "snare", "clap", "rim", "stick" }))                                          return juce::Colour(0xFFC9AD7C); // sand
+    if (has({ "hat", "shaker", "maraca", "cabasa" }))                                      return juce::Colour(0xFF93A9AF); // steel
+    if (has({ "crash", "ride", "splash", "china", "cymbal" }))                             return juce::Colour(0xFFA8B08E); // olive
+    if (has({ "tom", "conga", "bongo", "cowbell", "bell", "wood", "agogo", "cha-cha", "perc", "clave", "block", "tamb" })) return juce::Colour(0xFFB08F96); // rose ash
+    return juce::Colour(0xFF93A0BD);                                                       // blue slate: synths, effects, the rest
+}
+
 inline juce::String destDisplayName(const juce::String& id)
 {
     if (id == kDestVoiceAmp)   return "VOICE Amp";
@@ -227,9 +307,25 @@ inline juce::String destDisplayName(const juce::String& id)
             const auto base = id.substring(id.indexOf("_") + 1);
             for (const auto& d : kPadParams)
                 if (base == d.base)
-                    return "PAD " + juce::String(pad + 1) + " " + d.label;
+                    return padName(pad) + " " + d.label;
         }
     }
+    if (id.startsWith("aux") && id.contains("_"))
+    {
+        const auto knob = id.fromFirstOccurrenceOf("_", false, false);
+        return "Aux " + juce::String(id.substring(3).getIntValue() + 1) + " "
+             + (knob == "RETURN" ? juce::String("Return") : knob == "PAN" ? juce::String("Pan") : "Knob " + knob.getLastCharacters(1));
+    }
+    static const std::pair<const char*, const char*> bus[] = {
+        { "m_drv", "Drive" }, { "m_vol", "Volume" }, { "m_ceil", "Limiter Ceiling" }, { "m_cthr", "Comp Threshold" }, { "m_crat", "Comp Ratio" }, { "m_cgan", "Comp Makeup" },
+        { "m_catk", "Comp Attack" }, { "m_crel", "Comp Release" }, { "m_eqlg", "EQ Low Gain" }, { "m_eqlmg", "EQ Low-Mid Gain" },
+        { "m_eqhmg", "EQ Hi-Mid Gain" }, { "m_eqhg", "EQ High Gain" },
+    };
+    for (const auto& b : bus)
+        if (id == b.first)
+            return juce::String("Master ") + b.second;
+    if (id.startsWith("m_eqf") || id.startsWith("m_eqq"))
+        return "Master EQ " + juce::String(id.getTrailingIntValue() + 1) + (id[4] == 'f' ? " Freq" : " Width");
 
     static const std::pair<const char*, const char*> globals[] = {
         { "master",  "Master Level" }, { "revsize", "Reverb Size" },
