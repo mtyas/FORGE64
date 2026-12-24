@@ -4,6 +4,7 @@
 #include "PadGrid.h"
 #include "SampleManager.h"
 #include "../Modulation/ModMatrix.h"
+#include <array>
 #include <vector>
 
 #include "DrumSynth.h"
@@ -17,6 +18,20 @@ class VoicePool
 public:
     struct VoiceEvent { int pad = 0; float vel = 1.f; int note = 60; int chan = 1; bool isOff = false; };
     struct TimedEvent { int pos = 0; VoiceEvent ev; };
+
+    /** The pitch wheel (-1 to 1) and pressure (0 to 1) of each MIDI channel: at the start of the block, and every change in it */
+    struct ChannelState
+    {
+        std::array<float, 17> bend {}, pressure {};
+    };
+    struct ChannelEvent { int pos = 0; int chan = 1; float bend = 0.f, pressure = 0.f; };
+    struct Expression
+    {
+        ChannelState start;
+        std::vector<ChannelEvent> events;
+    };
+    void setExpression(const Expression* e) { expression = e; }
+    static constexpr float kMpeMasterRange = 2.f; // semitones; channel 1 bends all notes
 
     void prepare(double sr, int maxBlock);
     void setDeps(PadGrid* g, ModMatrix* m) { grid = g; mod = m; }
@@ -49,6 +64,8 @@ private:
         float holdTimer = 0.f, ageSec = 0.f;
         int stage = 0;
         bool inAttack = true, inHold = false, inRelease = false, choked = false, sustain = false;
+        float bend = 0.f, swell = 1.f; // semitones and gain from the player's hand
+        bool freshBend = true;
         uint64_t tick = 0;
     };
 
@@ -56,6 +73,7 @@ private:
     void killVoice(Voice& v, double sr, float fadeMs);
     void renderSegment(Voice& v, float* L, float* R, int from, int to, double sr, const PadParams& pp);
     void deactivate(Voice& v);
+    void renderVoices(int pad, float* L, float* R, int from, int to, double sr, const PadParams& pp);
 
     Voice voices[kMaxVoices];
     uint64_t activeMask = 0;
@@ -63,6 +81,7 @@ private:
     int64_t clock = 0;
     PadGrid* grid = nullptr;
     ModMatrix* mod = nullptr;
+    const Expression* expression = nullptr;
     double sampleRate = 48000.0;
 };
 

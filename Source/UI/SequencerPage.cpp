@@ -270,6 +270,17 @@ public:
                 g.drawText(juce::String((int) std::round(s.pLockLevel * 100.f)) + "%",
                            r.reduced(1.f), juce::Justification::centred);
             }
+            else if (owner.getLockViewMode() == SequencerPage::LOCK_VIEW_CONDITION)
+            {
+                const juce::Colour colour(0xFF7C9CFF);
+                g.setColour(colour.withAlpha(s.condition == StepCondition::Always ? 0.25f : 0.6f));
+                g.fillRoundedRectangle(r.reduced(2.f), 2.f);
+                g.setColour(juce::Colours::white);
+                g.setFont(uiFont(8.f, true));
+                g.drawFittedText(s.condition == StepCondition::Always ? "ALL" : StepCondition::shortName(s.condition), r.toNearestInt(), juce::Justification::centred, 1, 0.6f);
+                g.setColour(colour.withAlpha(0.85f));
+                g.drawRoundedRectangle(r, 3.f, 1.2f);
+            }
             else if (owner.getLockViewMode() == SequencerPage::LOCK_VIEW_RATCHET)
             {
                 g.setColour(juce::Colour(0xFF00BCD4));
@@ -361,6 +372,13 @@ public:
             g.drawText(juce::String(s.ratchet) + "x", r.reduced(2.f), juce::Justification::bottomLeft);
         }
 
+        if (s.active && s.condition != StepCondition::Always && owner.getLockViewMode() != SequencerPage::LOCK_VIEW_CONDITION)
+        {
+            g.setFont(uiFont(7.f, true));
+            g.setColour(ui::txt());
+            g.drawText(StepCondition::shortName(s.condition), r.reduced(2.f), juce::Justification::topLeft);
+        }
+
         // Playhead cursor
         if (isCurStep)
         {
@@ -446,6 +464,12 @@ public:
         ratchetCombo->onChange = [this] { applyChanges(); };
         addAndMakeVisible(ratchetCombo.get());
 
+        ui::styleCombo(conditionCombo);
+        conditionCombo.setTooltip("When this step plays, counted in times round its track");
+        for (int k = 0; k < StepCondition::count; ++k) conditionCombo.addItem(StepCondition::longName(k), k + 1);
+        conditionCombo.onChange = [this] { applyChanges(); };
+        addAndMakeVisible(conditionCombo);
+
         clearBtn = std::make_unique<juce::TextButton>("Clear Locks");
         ui::styleButton(*clearBtn);
         clearBtn->onClick = [this]
@@ -481,6 +505,7 @@ public:
         probSlider->setValue(st.probability, juce::dontSendNotification);
         mtimeSlider->setValue(st.microtiming, juce::dontSendNotification);
         ratchetCombo->setSelectedId(st.ratchet, juce::dontSendNotification);
+        conditionCombo.setSelectedId(st.condition + 1, juce::dontSendNotification);
 
         pitchSlider->setValue(st.pLockPitch, juce::dontSendNotification);
         decaySlider->setValue(st.pLockDecay, juce::dontSendNotification);
@@ -505,6 +530,7 @@ public:
         s.probability = (float) probSlider->getValue();
         s.microtiming = (float) mtimeSlider->getValue();
         s.ratchet = ratchetCombo->getSelectedId();
+        s.condition = conditionCombo.getSelectedId() - 1;
 
         s.pLockPitch = (float) pitchSlider->getValue();
         s.pLockDecay = (float) decaySlider->getValue();
@@ -556,7 +582,8 @@ public:
         row(probLabel, probSlider);
         row(mtimeLabel, mtimeSlider);
 
-        ratchetCombo->setBounds(14, y, getWidth() - 28, 22); y += 28;
+        ratchetCombo->setBounds(14, y, 110, 22);
+        conditionCombo.setBounds(130, y, getWidth() - 144, 22); y += 28;
         row(pitchLabel, pitchSlider);
         row(decayLabel, decaySlider);
         row(toneLabel, toneSlider);
@@ -572,6 +599,7 @@ public:
     int curTrack = -1, curStep = -1;
     std::unique_ptr<juce::Label> title, velLabel, probLabel, mtimeLabel, pitchLabel, decayLabel, toneLabel, driveLabel, levelLabel, panLabel, sendALabel;
     std::unique_ptr<juce::ComboBox> padCombo, ratchetCombo;
+    juce::ComboBox conditionCombo;
     std::unique_ptr<juce::Slider> velSlider, probSlider, mtimeSlider, pitchSlider, decaySlider, toneSlider, driveSlider, levelSlider, panSlider, sendASlider;
     std::unique_ptr<juce::TextButton> clearBtn, closeBtn;
 };
@@ -604,6 +632,7 @@ void SequencerPage::StepButton::mouseDown(const juce::MouseEvent& e)
         switch (owner.getLockViewMode())
         {
             case SequencerPage::LOCK_VIEW_RATCHET: owner.seq.setStepRatchet(trackIdx, stepIdx, 1); break;
+            case SequencerPage::LOCK_VIEW_CONDITION: owner.seq.setStepCondition(trackIdx, stepIdx, StepCondition::Always); break;
             case SequencerPage::LOCK_VIEW_PROBABILITY: owner.seq.setStepProbability(trackIdx, stepIdx, 1.0f); break;
             case SequencerPage::LOCK_VIEW_MICROTIMING: owner.seq.setStepMicrotiming(trackIdx, stepIdx, 0.0f); break;
             case SequencerPage::LOCK_VIEW_PITCH:       owner.seq.setStepPitch(trackIdx, stepIdx, 0.0f); break;
@@ -619,6 +648,7 @@ void SequencerPage::StepButton::mouseDown(const juce::MouseEvent& e)
     switch (owner.getLockViewMode())
     {
         case SequencerPage::LOCK_VIEW_RATCHET: dragStartVal = (float)s.ratchet; break;
+        case SequencerPage::LOCK_VIEW_CONDITION: dragStartVal = (float) s.condition; break;
         case SequencerPage::LOCK_VIEW_PROBABILITY: dragStartVal = s.probability; break;
         case SequencerPage::LOCK_VIEW_MICROTIMING: dragStartVal = s.microtiming; break;
         case SequencerPage::LOCK_VIEW_PITCH:       dragStartVal = s.pLockPitch; break;
@@ -644,6 +674,9 @@ void SequencerPage::StepButton::mouseDrag(const juce::MouseEvent& e)
         {
             case SequencerPage::LOCK_VIEW_RATCHET:
                 owner.seq.setStepRatchet(trackIdx, stepIdx, (int)std::round(dragStartVal + deltaY / 12.f));
+                break;
+            case SequencerPage::LOCK_VIEW_CONDITION:
+                owner.seq.setStepCondition(trackIdx, stepIdx, (int) std::round(dragStartVal + deltaY / 10.f));
                 break;
             case SequencerPage::LOCK_VIEW_PROBABILITY:
             {
@@ -723,6 +756,9 @@ void SequencerPage::StepButton::mouseWheelMove(const juce::MouseEvent&, const ju
         {
             case SequencerPage::LOCK_VIEW_RATCHET:
                 owner.seq.setStepRatchet(trackIdx, stepIdx, s.ratchet + (up ? 1 : -1));
+                break;
+            case SequencerPage::LOCK_VIEW_CONDITION:
+                owner.seq.setStepCondition(trackIdx, stepIdx, s.condition + (up ? 1 : -1));
                 break;
             case SequencerPage::LOCK_VIEW_PROBABILITY:
                 owner.seq.setStepProbability(trackIdx, stepIdx, juce::jlimit(0.0f, 1.0f, s.probability + (up ? 0.05f : -0.05f)));
@@ -1313,6 +1349,24 @@ SequencerPage::SequencerPage(Forge64Processor& processor)
     setupLockBtn(panLockBtn,   "PAN",   "View and edit step Pan lock (Violet Orchid)", LOCK_VIEW_PAN);
 
     setupLockBtn(ratchetLockBtn, "RATCH", "Step repeats: 1 to 8 evenly spaced triggers", LOCK_VIEW_RATCHET);
+    setupLockBtn(conditionLockBtn, "COND", "When each step plays: 1:4 is the first of every four times round, FILL is only during a fill", LOCK_VIEW_CONDITION);
+
+    ui::styleButton(fillBtn);
+    fillBtn.setLookAndFeel(&compactBtnLnF);
+    fillBtn.setClickingTogglesState(true);
+    fillBtn.setColour(juce::TextButton::buttonOnColourId, ui::accent());
+    fillBtn.setTooltip("Plays the steps whose condition is FILL. Automate Sequencer Fill to use it in a song.");
+    if (auto* fill = proc.getAPVTS().getParameter("seqfill"))
+        fillAttachment = std::make_unique<juce::ButtonParameterAttachment>(*fill, fillBtn, nullptr);
+    addAndMakeVisible(fillBtn);
+
+    midiTile = std::make_unique<MidiDragTile>("FORGE64", [this](int bars) { return proc.getPlayedMidi(bars); });
+    audioTile = std::make_unique<AudioDragTile>("FORGE64", proc.getPlayedAudio());
+    for (auto* tile : { static_cast<CaptureDragTile*>(midiTile.get()), static_cast<CaptureDragTile*>(audioTile.get()) })
+    {
+        tile->setColours(ui::panel(), ui::accentHot());
+        addAndMakeVisible(tile);
+    }
     setLockViewMode(LOCK_VIEW_VELOCITY);
 
     // Action buttons
@@ -1511,6 +1565,8 @@ SequencerPage::~SequencerPage()
     if (levelLockBtn != nullptr) levelLockBtn->setLookAndFeel(nullptr);
     if (panLockBtn != nullptr)   panLockBtn->setLookAndFeel(nullptr);
     if (ratchetLockBtn) ratchetLockBtn->setLookAndFeel(nullptr);
+    if (conditionLockBtn) conditionLockBtn->setLookAndFeel(nullptr);
+    fillBtn.setLookAndFeel(nullptr);
     if (saveSeqBtn != nullptr)   saveSeqBtn->setLookAndFeel(nullptr);
     if (copyBtn != nullptr)      copyBtn->setLookAndFeel(nullptr);
     if (pasteBtn != nullptr)     pasteBtn->setLookAndFeel(nullptr);
@@ -1695,6 +1751,7 @@ void SequencerPage::setLockViewMode(StepLockViewMode mode)
         levelLockBtn->setColour(juce::TextButton::buttonColourId,
             (mode == LOCK_VIEW_LEVEL) ? juce::Colour(0xFFFFD600) : ui::panelHi());
 
+    if (conditionLockBtn) conditionLockBtn->setColour(juce::TextButton::buttonColourId, mode == LOCK_VIEW_CONDITION ? juce::Colour(0xFF5B7BE8) : ui::panelHi());
     if (ratchetLockBtn) ratchetLockBtn->setColour(juce::TextButton::buttonColourId, mode == LOCK_VIEW_RATCHET ? juce::Colour(0xFF00BCD4) : ui::panelHi());
     if (panLockBtn != nullptr)
         panLockBtn->setColour(juce::TextButton::buttonColourId,
@@ -1719,6 +1776,7 @@ void SequencerPage::resized()
     r1x = 6;
     if (lockModeLabel != nullptr) { lockModeLabel->setBounds(r1x, 61, 36, 24); r1x += 38; }
     if (ratchetLockBtn) { ratchetLockBtn->setBounds(r1x, 61, 40, 24); r1x += 42; }
+    if (conditionLockBtn) { conditionLockBtn->setBounds(r1x, 61, 38, 24); r1x += 40; }
     if (velLockBtn != nullptr)    { velLockBtn->setBounds(r1x, 61, 28, 24);    r1x += 30; }
     if (probLockBtn != nullptr)   { probLockBtn->setBounds(r1x, 61, 34, 24);   r1x += 36; }
     if (microLockBtn != nullptr)  { microLockBtn->setBounds(r1x, 61, 34, 24);  r1x += 36; }
@@ -1727,6 +1785,11 @@ void SequencerPage::resized()
     if (driveLockBtn != nullptr)  { driveLockBtn->setBounds(r1x, 61, 38, 24);  r1x += 40; }
     if (levelLockBtn != nullptr)  { levelLockBtn->setBounds(r1x, 61, 38, 24);  r1x += 40; }
     if (panLockBtn != nullptr)    { panLockBtn->setBounds(r1x, 61, 30, 24);    r1x += 32; }
+
+    const int tileW = juce::jlimit(60, 140, (w - r1x - 64) / 2);
+    audioTile->setBounds(w - 6 - tileW, 61, tileW, 24);
+    midiTile->setBounds(audioTile->getX() - 4 - tileW, 61, tileW, 24);
+    fillBtn.setBounds(midiTile->getX() - 48, 61, 42, 24);
 
     // Page Buttons on Row 1 (Right-aligned)
     const int pageBtnW = 34;

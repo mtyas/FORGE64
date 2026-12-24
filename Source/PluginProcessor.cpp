@@ -3,6 +3,7 @@
 #include "Scripting/ScriptPresetManager.h"
 #include "Presets/SequencePresetManager.h"
 #include <cmath>
+#include <algorithm>
 
 namespace f64 {
 
@@ -119,6 +120,9 @@ juce::AudioProcessorValueTreeState::ParameterLayout Forge64Processor::makeParams
         addF(id("vcfd"), n + "VCF Drive", { 0.f, 1.f, 0.001f },             0.f);
     }
 
+    // At the end, so that no other parameter moves in the host's list
+    params.push_back(std::make_unique<juce::AudioParameterBool>(juce::ParameterID { "seqfill", 1 }, "Sequencer Fill", false));
+
     return { params.begin(), params.end() };
 }
 
@@ -128,6 +132,7 @@ Forge64Processor::Forge64Processor()
       apvts(*this, &undoManager, "PARAMS", makeParams())
 {
     sequencer.bindUndoManager(&undoManager);
+    fillParam = apvts.getRawParameterValue("seqfill");
     xyLoopers[1].xDestination.store(3);
     xyLoopers[1].yDestination.store(4);
     for (auto& value : performanceValues) value.store(-1.f);
@@ -309,8 +314,24 @@ void Forge64Processor::prepareToPlay(double sr, int maxBlock)
     modPtr->prepare(sr, maxBlock);
     voices.prepare(sr, maxBlock);
     sequencer.prepare(sr);
+    audioCapture.prepare(sr);
+    playedNotes.ensureSize(16384);
     padTailHold.fill(0);
     dynamicSummingGain = 1.0f;
+
+    // Room for busy blocks, so the audio thread does not have to allocate
+    rawEvents.reserve(1024);
+    expression.events.reserve(1024);
+    expression.events.clear();
+    channels = {};
+    voices.setExpression(&expression);
+    seqTriggers.reserve(1024);
+    for (auto& pads : noteMap) pads.reserve((size_t) kNumPads);
+    for (auto& events : padEvents) events.reserve(128);
+    {
+        const juce::SpinLock::ScopedLockType sl(auditionLock);
+        auditionQueue.reserve(256);
+    }
 
     busScratch.setSize(2 * kNumBuses, maxBlock, false, false, true);
     auxA.setSize(2, maxBlock, false, false, true);
@@ -410,8 +431,11 @@ void Forge64Processor::fillPadParams(int pad, PadParams& out, float modScale)
         auto* par = ptrs[(size_t) k];
         if (par == nullptr)
             return 0.f;
-        const float v = par->getValue() + modPtr->offsetFor(ids[(size_t) k]) * modScale;
-        return par->convertFrom0to1(clampRange(v, 0.f, 1.f));
+        const float v = clampRange(par->getValue() + modPtr->offsetFor(ids[(size_t) k]) * modScale, 0.f, 1.f);
+        auto& cached = padValueCache[(size_t) pad][(size_t) k];
+        if (v != cached.normalised)
+            cached = { v, par->convertFrom0to1(v) };
+        return cached.value;
     };
     auto getI = [&](int k) -> int { return (int) std::lround((double) getF(k)); };
 
@@ -470,7 +494,8 @@ void Forge64Processor::processBlock(juce::AudioBuffer<float>& buffer, juce::Midi
 
     double bpm = 120.0;
     bool playing = false;
-    bool hostJustStarted = false;
+    bool hostJustStarted = false, hasHostPosition = false;
+    double hostPosition = 0.0;
     if (auto* ph = getPlayHead())
     {
         if (auto pos = ph->getPosition())
@@ -480,9 +505,11 @@ void Forge64Processor::processBlock(juce::AudioBuffer<float>& buffer, juce::Midi
             playing = pos->getIsPlaying();
             if (auto ppq = pos->getPpqPosition())
             {
-                if (*ppq < lastPpqPosition - 0.05) // DAW loop or rewind / seek back
+                if (std::abs(*ppq - lastPpqPosition) > 0.05) // DAW loop, or a jump to another place
                     hostJustStarted = true;
-                lastPpqPosition = *ppq;
+                hostPosition = *ppq;
+                hasHostPosition = true;
+                lastPpqPosition = *ppq + (playing ? n / getSampleRate() * bpm / 60.0 : 0.0);
             }
         }
     }
@@ -492,8 +519,22 @@ void Forge64Processor::processBlock(juce::AudioBuffer<float>& buffer, juce::Midi
     else if (! playing && wasHostPlaying)
         sequencer.resetPlayback();
 
-    if (hostJustStarted)
-        sequencer.resetPlayback();
+    if (hostJustStarted && playing)
+    {
+        if (hasHostPosition) sequencer.seek(hostPosition, bpm);
+        else sequencer.resetPlayback();
+    }
+    sequencer.setFill(fillParam->load() > 0.5f);
+
+    const bool sequencing = playing || sequencer.isInternalPlayingActive();
+    const double position = playing && hasHostPosition ? hostPosition : sequencer.getPositionInBeats();
+    playedNotes.clear();
+    auto notePlayed = [&](int note, float velocity, int sample)
+    {
+        note = clampRange(note, 0, 127);
+        playedNotes.addEvent(juce::MidiMessage::noteOn(1, note, (juce::uint8) clampRange((int) std::round(velocity * 127.f), 1, 127)), sample);
+        playedNotes.addEvent(juce::MidiMessage::noteOff(1, note), sample + 1);
+    };
 
     wasHostPlaying = playing;
     modPtr->setTempo(bpm, playing);
@@ -521,10 +562,25 @@ void Forge64Processor::processBlock(juce::AudioBuffer<float>& buffer, juce::Midi
 
     // 1) Latch MIDI modulation sources and collect timed note events.
     rawEvents.clear();
+    expression.start = channels;
+    expression.events.clear();
     for (const auto& meta : midi)
     {
         const auto& m = meta.getMessage();
         modPtr->handleMidiMessage(m);
+
+        if (m.isPitchWheel() || m.isChannelPressure() || (m.isController() && m.getControllerNumber() == 121))
+        {
+            const auto c = (size_t) clampRange(m.getChannel(), 1, 16);
+            if (m.isPitchWheel())
+                channels.bend[c] = (float) (m.getPitchWheelValue() - 8192) / (m.getPitchWheelValue() >= 8192 ? 8191.f : 8192.f);
+            else if (m.isChannelPressure())
+                channels.pressure[c] = (float) m.getChannelPressureValue() / 127.f;
+            else
+                channels.bend[c] = channels.pressure[c] = 0.f; // Reset All Controllers
+            if (expression.events.size() < expression.events.capacity())
+                expression.events.push_back({ clampRange(meta.samplePosition, 0, n - 1), (int) c, channels.bend[c], channels.pressure[c] });
+        }
 
         if (m.isController())
         {
@@ -602,6 +658,12 @@ void Forge64Processor::processBlock(juce::AudioBuffer<float>& buffer, juce::Midi
         else if (e.mchan > 0)
             chromMap[(size_t) e.mchan] = p;
     }
+    // An MPE pad takes channels 2 to 16, except those that other pads have to themselves
+    for (int p = 0; p < kNumPads; ++p)
+        if (eff[(size_t) p].mode == 1 && gridPtr->runtime(p).mpe.load())
+            for (size_t c = 2; c <= 16; ++c)
+                if (chromMap[c] < 0)
+                    chromMap[c] = p;
 
     for (int p = 0; p < kNumPads; ++p)
         padEvents[(size_t) p].clear();
@@ -621,6 +683,7 @@ void Forge64Processor::processBlock(juce::AudioBuffer<float>& buffer, juce::Midi
                 rt.lastHitStamp.store(clockNow);
                 padEvents[(size_t) cp].push_back({ re.pos, { cp, re.vel, re.note, re.chan, false } });
                 sequencer.recordPadHit(cp, re.vel, re.pos, bpm, (float)(re.note - eff[(size_t)cp].mnote));
+                notePlayed(re.note, re.vel, re.pos);
                 retriggerEnvsForPad(cp, re.note, re.pos);
             }
             else
@@ -637,6 +700,7 @@ void Forge64Processor::processBlock(juce::AudioBuffer<float>& buffer, juce::Midi
                         rt.lastHitStamp.store(clockNow);
                         padEvents[(size_t) p].push_back({ re.pos, { p, re.vel, re.note, re.chan, false } });
                         sequencer.recordPadHit(p, re.vel, re.pos, bpm);
+                        notePlayed(re.note, re.vel, re.pos);
                         retriggerEnvsForPad(p, re.note, re.pos);
                     }
                 }
@@ -647,7 +711,7 @@ void Forge64Processor::processBlock(juce::AudioBuffer<float>& buffer, juce::Midi
             for (int p = 0; p < kNumPads; ++p)
             {
                 const auto& e = eff[(size_t) p];
-                if ((e.mode == 1 || e.srcType == SRC_SAMPLE) && (e.mchan == 0 || e.mchan == re.chan))
+                if ((e.mode == 1 || e.srcType == SRC_SAMPLE) && (e.mchan == 0 || e.mchan == re.chan || (e.mode == 1 && gridPtr->runtime(p).mpe.load())))
                     padEvents[(size_t) p].push_back({ re.pos, { p, 0.f, re.note, re.chan, true } });
             }
         }
@@ -662,6 +726,7 @@ void Forge64Processor::processBlock(juce::AudioBuffer<float>& buffer, juce::Midi
             {
                 if (a.recordable) sequencer.recordPadHit(a.pad, a.vel, 0, bpm);
                 const int nte = eff[(size_t) a.pad].mnote;
+                notePlayed(nte, a.vel, 0);
                 padEvents[(size_t) a.pad].push_back({ 0, { a.pad, a.vel, nte, 1, false } });
                 retriggerEnvsForPad(a.pad, nte);
 
@@ -722,7 +787,7 @@ void Forge64Processor::processBlock(juce::AudioBuffer<float>& buffer, juce::Midi
     }
 
     // 4.5) Process Step Sequencer
-    std::vector<StepSequencer::TriggerEvent> seqTriggers;
+    seqTriggers.clear();
     sequencer.process(n, bpm, playing, seqTriggers);
     for (const auto& st : seqTriggers)
     {
@@ -730,6 +795,9 @@ void Forge64Processor::processBlock(juce::AudioBuffer<float>& buffer, juce::Midi
         {
             padEvents[(size_t) st.pad].push_back({ st.pos, { st.pad, st.vel, 60, 1, false } });
             retriggerEnvsForPad(st.pad, 60, st.pos);
+            const auto& pad = eff[(size_t) st.pad];
+            const bool pitched = pad.mode == 1 && st.hasLocks && (st.lockMask & LOCK_FLAG_PITCH) != 0;
+            notePlayed(pad.mnote + (pitched ? (int) std::round(st.pitch) : 0), st.vel, st.pos);
 
             auto& rt = gridPtr->runtime(st.pad);
             rt.lastVel.store(st.vel);
@@ -841,8 +909,8 @@ void Forge64Processor::processBlock(juce::AudioBuffer<float>& buffer, juce::Midi
             int pad;
             float priority;
         };
-        std::vector<TriggerCandidate> candidates;
-        candidates.reserve((size_t) totalNewPadHits);
+        std::array<TriggerCandidate, kNumPads> candidates;
+        int numCandidates = 0;
 
         for (int p = 0; p < kNumPads; ++p)
         {
@@ -863,17 +931,17 @@ void Forge64Processor::processBlock(juce::AudioBuffer<float>& buffer, juce::Midi
                 if (p < 16)      prio += 25.f; // Bank A: Kick, Snare, Hats, Toms, Cymbals
                 else if (p < 32) prio += 15.f; // Bank B: 909, Hardstyle, Claps
                 else if (p < 48) prio += 5.f;  // Bank C: World percussion
-                candidates.push_back({ p, prio });
+                candidates[(size_t) numCandidates++] = { p, prio };
             }
         }
 
-        std::sort(candidates.begin(), candidates.end(), [](const TriggerCandidate& a, const TriggerCandidate& b) {
+        std::sort(candidates.begin(), candidates.begin() + numCandidates, [](const TriggerCandidate& a, const TriggerCandidate& b) {
             return a.priority > b.priority;
         });
 
         std::array<bool, kNumPads> keepPad {};
         keepPad.fill(false);
-        const int keepCount = juce::jmin((int) candidates.size(), VoicePool::kMaxPolyphony);
+        const int keepCount = juce::jmin(numCandidates, VoicePool::kMaxPolyphony);
         for (int i = 0; i < keepCount; ++i)
             keepPad[(size_t) candidates[(size_t) i].pad] = true;
 
@@ -1084,19 +1152,33 @@ void Forge64Processor::processBlock(juce::AudioBuffer<float>& buffer, juce::Midi
             continue;
         }
 
-        bool isNewTrig = rt.isNewTrigger.exchange(false);
+        // Queue the heavy per-pad DSP (Lua script + insert chain) for parallel execution.
+        auto& job = padJobs[(size_t) numPadJobs++];
+        const int64_t blockStart = clockNow - n;
+        auto& lastHit = lastScriptHit[(size_t) p];
+        job.numHits = 0;
+        job.wasSounding = vActive;
+        job.previous = { (int) std::max<int64_t>(-0x3fffffff, lastHit.time - blockStart), lastHit.vel, lastHit.note, lastHit.chan };
+
+        const bool flaggedTrigger = rt.isNewTrigger.exchange(false);
         for (const auto& ev : padEvents[(size_t) p])
         {
             if (! ev.ev.isOff)
             {
-                isNewTrig = true;
+                job.addHit({ ev.pos, ev.ev.vel, ev.ev.note, ev.ev.chan });
                 rt.lastVel.store(ev.ev.vel);
                 rt.lastNote.store(ev.ev.note);
                 rt.lastHitStamp.store(clockNow);
             }
         }
-        if (isNewTrig)
+        if (flaggedTrigger && job.numHits == 0)
+            job.addHit({ 0, rt.lastVel.load(), rt.lastNote.load() });
+        if (job.numHits > 0)
+        {
+            const auto& hit = job.hits[(size_t) job.numHits - 1];
+            lastHit = { blockStart + hit.pos, hit.vel, hit.note, hit.chan };
             rt.lastHitStamp.store(clockNow);
+        }
 
         voices.renderPad(p, pL, pR, n, sr, pp, padEvents[(size_t) p]);
 
@@ -1108,26 +1190,30 @@ void Forge64Processor::processBlock(juce::AudioBuffer<float>& buffer, juce::Midi
             padTailHold[(size_t) p] = juce::jmin(padTailHold[(size_t) p], 4);
         }
 
-        // Queue the heavy per-pad DSP (Lua script + insert chain) for parallel execution.
-        auto& job = padJobs[(size_t) numPadJobs++];
         job.pad = p;
         job.pp = pp;
         job.lastTail = isLastTailBlock;
-        job.newTrig = isNewTrig;
         job.runLua = padIsSounding && padSourceUsesLua(pp.srcType, rt.scriptOn.load());
-        if (job.runLua)
+        job.pitchMod = modPtr->offsetFor("v_pitch");
+        if (pp.mode == 1 && job.runLua) // a script plays one note at a time: the last one bends it
         {
-            const int64_t hit = rt.lastHitStamp.load();
-            job.age = juce::jmax(0.0, hit > 0 ? (double) (clockNow - hit) / sr : 0.0);
-            job.vel = rt.lastVel.load();
-            job.note = rt.lastNote.load();
-            // Chromatic mode: transpose by incoming MIDI note relative to base note
-            job.luaTuneOffset = ((pp.mode == 1) ? (float) (job.note - pp.mnote) : 0.f) + modPtr->offsetFor("v_pitch");
+            const auto c = (size_t) clampRange(rt.mpe.load() || pp.mchan == 0 ? lastHit.chan : pp.mchan, 1, 16);
+            const float range = (float) rt.bendRange.load();
+            job.pitchMod += rt.mpe.load() ? (c > 1 ? channels.bend[c] * range : 0.f) + channels.bend[1] * VoicePool::kMpeMasterRange
+                                          : channels.bend[c] * range;
         }
     }
 
     // 5b) Parallel: every queued pad is independent (own Lua VM, own PadChain, own buffer).
     workerPool.run(numPadJobs, &Forge64Processor::runPadJob, this);
+
+    // Pads that make room for another one (a bass for the kick). The source also works when it is muted.
+    for (int j = 0; j < numPadJobs; ++j)
+        applyDucking(padJobs[(size_t) j].pad, n, clockNow - n);
+    for (size_t p = 0; p < (size_t) kNumPads; ++p)
+        for (const auto& ev : padEvents[p])
+            if (! ev.ev.isOff)
+                duckHits[p] = { clockNow - n + ev.pos, duckHits[p].last };
 
     // 5c) Serial mix of the rendered pad buffers into buses and aux sends.
     for (int j = 0; j < numPadJobs; ++j)
@@ -1243,6 +1329,51 @@ void Forge64Processor::processBlock(juce::AudioBuffer<float>& buffer, juce::Midi
             buffer.addFrom(busOffset[0] + 1, 0, busScratch, b * 2 + 1, 0, n);
         }
     }
+
+    midiCapture.record(playedNotes, n, getSampleRate(), bpm, 4.0, sequencing, position);
+    if (totalCh >= 2)
+        audioCapture.record(buffer.getReadPointer(0), buffer.getReadPointer(1), n, bpm, 4.0, sequencing, position);
+}
+
+// Turns a pad down at each hit of its source: 3 ms down, then back up over the release time.
+void Forge64Processor::applyDucking(int pad, int n, int64_t blockStart)
+{
+    auto& rt = gridPtr->runtime(pad);
+    const int source = rt.duckBy.load() - 1;
+    const float amount = rt.duckAmount.load();
+    if (source < 0 || source >= kNumPads || source == pad || amount <= 0.f)
+        return;
+
+    auto hits = duckHits[(size_t) source];
+    const auto& events = padEvents[(size_t) source];
+    const double sr = getSampleRate() > 0. ? getSampleRate() : 48000.;
+    const float down = 1.f / (float) (0.003 * sr), up = 1.f / (float) (rt.duckRelease.load() * sr);
+    const float longest = 0.003f * (float) sr + 1.f / up;
+    if (events.empty() && (float) (blockStart - hits.last) > longest)
+        return;
+
+    const auto depth = [&](int64_t age)
+    {
+        if (age < 0) return 0.f;
+        const float falling = (float) age * down;
+        if (falling < 1.f) return falling;
+        const float left = 1.f - ((float) age - 1.f / down) * up;
+        return left <= 0.f ? 0.f : left * left * (3.f - 2.f * left);
+    };
+
+    float* L = padBufL(pad);
+    float* R = padBufR(pad);
+    size_t next = 0;
+    for (int i = 0; i < n; ++i)
+    {
+        for (; next < events.size() && events[next].pos <= i; ++next)
+            if (! events[next].ev.isOff)
+                hits = { blockStart + i, hits.last };
+        const int64_t now = blockStart + i;
+        const float g = 1.f - amount * juce::jmax(depth(now - hits.last), depth(now - hits.previous));
+        L[i] *= g;
+        R[i] *= g;
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -1259,10 +1390,24 @@ void Forge64Processor::runPadJob(void* self, int jobIndex)
 
     if (job.runLua)
     {
-        PadParams ppLua = job.pp;
-        ppLua.tune += job.luaTuneOffset;
-        proc.luaEngine.process(p, L, R, n, proc.jobSampleRate, job.vel, job.age, ppLua,
-                               job.newTrig, job.note);
+        // Run the script in parts, so that each hit starts exactly where its note is
+        const auto run = [&](int from, int to, const PadJob::Hit& hit, bool trigger)
+        {
+            if (to <= from)
+                return;
+            PadParams params = job.pp;
+            // Chromatic mode: transpose by incoming MIDI note relative to base note
+            params.tune += job.pitchMod + (params.mode == 1 ? (float) (hit.note - params.mnote) : 0.f);
+            const double age = (double) (from - hit.pos) / proc.jobSampleRate;
+            proc.luaEngine.process(p, L + from, R + from, to - from, proc.jobSampleRate, hit.vel, age,
+                                   params, trigger, hit.note);
+        };
+
+        const int firstHit = job.numHits > 0 ? job.hits[0].pos : n;
+        if (job.wasSounding || job.numHits == 0)
+            run(0, firstHit, job.previous, false);
+        for (int i = 0; i < job.numHits; ++i)
+            run(job.hits[(size_t) i].pos, i + 1 < job.numHits ? job.hits[(size_t) i + 1].pos : n, job.hits[(size_t) i], true);
     }
 
     proc.chains[(size_t) p].process(L, R, n, job.pp);

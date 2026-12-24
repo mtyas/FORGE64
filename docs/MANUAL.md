@@ -84,7 +84,7 @@ The top header bar provides instant access to global navigation and session util
   - `PAD GRID`: The 16-pad performance view with solo, mute, audition, and sample drop.
   - `PAD EDIT`: Focused deep-dive editor for sound design on the selected pad.
   - `MIX & FX`: Studio mixing console with 4 Aux Return racks and Master Bus processing.
-  - `SEQUENCER`: 8-track polyrhythmic step sequencer with 9 lock modes and song arranger.
+  - `SEQUENCER`: 8-track polyrhythmic step sequencer with 10 lock modes and song arranger.
   - `PERFORM`: Dual XY expression pads, macro controls, and roll/stutter buttons.
 - **Undo / Redo Icons (`↺` / `↻`)**: Comprehensive undo history stack for all parameter adjustments (`Ctrl+Z` / `Ctrl+Y`).
 - **MIDI Learn Button (`LEARN`)**: Click to arm. Touch any on-screen knob or slider, then move your hardware MIDI controller to pair instantly.
@@ -103,7 +103,12 @@ The Pad Grid provides immediate access to all 64 pads organized in four banks of
 - **Audition Hit**: Left-click any pad to trigger a preview hit at standard velocity.
 - **Select / Edit Pad**: Click `EDIT` on any pad to jump directly to the Pad Editor.
 - **Mute / Solo (`M` / `S`)**: Mute or solo pads independently. Soloing overrides non-soloed pads.
-- **Sample Drag & Drop**: Drag any `.wav`, `.aif`, `.flac`, or `.ogg` file from your desktop or file browser directly onto a pad to immediately switch it to sample playback.
+- **Sample Drag & Drop**: Drag any `.wav`, `.aif`, `.flac`, or `.ogg` file from your desktop or file browser directly onto a pad to immediately switch it to sample playback. Drop several files at once to make layers.
+- **Layers**: A pad can hold up to 16 samples. Right-click it and use **Load Sample** (pick several files) or **Add Layers**, then choose how they play under **Layers**: by velocity (the first file is the softest), round robin, or random without repeats. All layers share the pad's start, end and loop points.
+- **Import a Kit**: Right-click a pad and use **Import Kit** for an SFZ (`.sfz`) or DecentSampler (`.dspreset`) kit, or a folder of one-shots; you can also drop the file or folder on a pad. FORGE64 tells you what it found and which pads it will replace, then puts the sounds on the pads in order, or each on the pad that plays its MIDI key. Velocity or round-robin layers, choke groups, level, tuning and pan come along; envelopes, filters and extra microphones do not. In a folder, files named like `Snare_v1`, `Snare_v2` or `Hat_rr1`, `Hat_rr2` become layers of one pad. Kits you import refer to the sample files where they are, so keep them there.
+- **Slice Sample Across Pads**: Right-click a pad with a drum loop on it. FORGE64 finds the hits and puts one on each of the following pads (up to 16), after telling you which pads it will replace. The slices share a choke group, so each one cuts the one before, as in the loop.
+- **Duck**: Right-click a pad and choose another pad under **Duck > When this pad hits**. Every hit there turns this pad and its sends down by the chosen amount, and it comes back over the release time. It also works when the other pad is muted, so a silent pad can do the pumping.
+- **Pitch Wheel and MPE**: A pad in **Chromatic** mode plays chords of up to 8 notes on its MIDI channel. Right-click it and choose how far the pitch wheel bends under **Pitch Wheel** (Off to 48 semitones). With **MPE** on, it takes channels 2 to 16 instead (except channels that other chromatic pads have to themselves), so that each finger on an MPE controller bends its own note, and pressing harder makes that note up to twice as loud. Channel 1 bends all notes by up to 2 semitones. Pads with a script play one note at a time and follow the last one.
 - **Pad Copy (Alt + Drag)**: Hold `Alt` and drag one pad onto another to duplicate its entire sound design, parameters, and script.
 - **Bank Colors**: Pads are color-coded per bank (Bank A: Steel Blue, Bank B: Forest Green, Bank C: Molten Amber, Bank D: Royal Purple) for instant visual orientation during live sessions.
 
@@ -201,7 +206,7 @@ This creates continuously evolving polyrhythms and polymetric phase relationship
 ### Quick-Edit Lock Modes
 
 Right-click any lock mode button to open its menu. **Reset all locks to default** clears only that variable across the selected track, including hidden steps. **Random locks** offers 10%, 25%, 50%, 75%, or 100% randomness for every step within the track length. Lower amounts keep values closer to their defaults. Neither action changes which steps are active, and both support Undo.
-The lock row provides 9 color-coded edit buttons. Selecting a mode changes the step controls to edit that parameter. Drag vertically or scroll to adjust a step. Undo/Redo restores sequencer edits, including track settings, copied steps, locks and song blocks; a drag is one action. Right-click a track name in either sequencer view to copy or paste that complete track, including all 64 steps and its settings.
+The lock row provides 10 color-coded edit buttons. Selecting a mode changes the step controls to edit that parameter. Drag vertically or scroll to adjust a step. Undo/Redo restores sequencer edits, including track settings, copied steps, locks and song blocks; a drag is one action. Right-click a track name in either sequencer view to copy or paste that complete track, including all 64 steps and its settings.
 
 | Button | Mode | Color Code | Description | Range |
 | :--- | :--- | :--- | :--- | :--- |
@@ -214,6 +219,18 @@ The lock row provides 9 color-coded edit buttons. Selecting a mode changes the s
 | **LEVEL** | Pad Level | Coral (`#EF476F`) | Gain trim | 0% to 100% |
 | **PAN** | Stereo Pan | Cyan (`#48CAE4`) | Stereo placement | 100% L to 100% R |
 | **RATCH** | Ratchet | Cyan | Evenly spaced triggers within one step | 1 to 8 |
+| **COND** | Condition | Blue | When the step plays, counted in times round its track | See below |
+
+### Step Conditions & Fills
+Set a condition with the **COND** lane, or in the step menu (right-click a step):
+- **1:2, 2:2, 1:4 ...**: `2:4` plays on the second of every four times round the track.
+- **First time round / Every time but the first**: counted from where the song starts.
+- **During a fill / Not during a fill**: follows the **FILL** button. Automate `Sequencer Fill` to use fills in a song.
+
+Conditions work together with probability, and count each track's own length.
+
+### Dragging Out MIDI & Audio
+FORGE64 always remembers what it has just played. Drag **DRAG MIDI** or **DRAG AUDIO** into your DAW to drop the last bars as a clip. Click a tile to choose 1, 2, 4, 8 or 16 bars, or to save a file. MIDI notes use each pad's own note number. Audio is the main output, as 24-bit WAV.
 
 ### Deep Parameter Locks (P-Locks)
 Hold `Ctrl` and click any step in the sequencer to enter **P-Lock Mode**:
@@ -225,6 +242,7 @@ Hold `Ctrl` and click any step in the sequencer to enter **P-Lock Mode**:
 Click `PATTERN MODE` to switch into `SONG MODE`:
 - Arrange full songs by queuing pattern blocks with independent repeat counters.
 - Supports intro, verse, chorus, bridge, and drop arrangements without touching your DAW's linear timeline.
+- Playback follows the DAW's song position. Start anywhere, and every track and song block is where it would have been when playing from the top.
 
 ### Collapsible Sequencer Drawer
 Located at the bottom of the plugin window, the **Sequencer Drawer** can be expanded at any time using `[^] SEQUENCER DRAWER`, allowing you to program beats while staying on the Pad Grid, Pad Editor, or Mix & FX pages!
@@ -361,7 +379,44 @@ param("pan")     -- Pad stereo pan (-1.0 to +1.0)
 -- Fast Math:
 rnd()            -- Fast uniform PRNG [0.0, 1.0)
 sin, cos, tan, exp, log, tanh, abs, min, max, clamp
+
+-- Debugging:
+watch("name", value)  -- Shows the value below the script, with its lowest and highest since the last look (up to 8 names)
 ```
+
+### Ready-Made Building Blocks: `lib`
+`lib` has the parts that most sounds are made of. They run as compiled code, so they cost far less CPU than the same thing written in Lua. Make each block **once, outside `process()`**, then call it for every sample:
+
+```lua
+local osc, filter, env = lib.saw(), lib.lowpass(), lib.env()
+
+function process()
+    if trig then env:reset() end
+    for i = 0, n - 1 do
+        local x = filter(osc(110), 800, 0.5) * env(0.002, 0.4) * vel
+        outL(i, x) outR(i, x)
+    end
+end
+```
+
+| Make it | Use it for every sample | What it does |
+|---|---|---|
+| `lib.sine()` | `osc(hz)` | Sine wave |
+| `lib.saw()` | `osc(hz)` | Sawtooth with little aliasing |
+| `lib.square()` | `osc(hz, width)` | Square or pulse wave; width 0 to 1, 0.5 if left out |
+| `lib.env()` | `env(attack, decay)` | Rises in `attack` seconds, then falls by 60 dB in `decay` seconds. `env:reset()` starts it again |
+| `lib.lowpass()`, `lib.bandpass()`, `lib.highpass()` | `filter(x, hz, resonance)` | Filters, 12 dB per octave; resonance 0 to 1 |
+| `lib.delay(longest)` | `delay(x, seconds, feedback)` | Echo of up to 2 seconds; the output is the echo alone |
+| `lib.string()` | `string(x, hz, decay, brightness)` | A string that `x` plucks, hits or bows |
+
+Every block has `:reset()`. `lib.hz(note)` turns a MIDI note into a frequency, and `lib.drive(x, amount)` adds soft distortion (0 to 1).
+
+The **LIBRARY** button has five complete scripts to start from (kick, plucked string, acid bass, metal hat, ping-pong echo) and inserts any of the blocks at the cursor.
+
+### Finding Mistakes
+- When a script does not compile, its faulty line is selected and named in the console.
+- When a script stops while it plays, the editor says so at once, with the line.
+- Put `watch("name", value)` anywhere in a script to follow a value while the pad plays.
 
 ### Using the Built-in AI Agent Prompt Generator
 Click the **AI AGENT PROMPT** button inside the Lua Editor or Pad Editor:

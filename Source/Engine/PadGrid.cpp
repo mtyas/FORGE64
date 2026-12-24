@@ -1,4 +1,5 @@
 #include "PadGrid.h"
+#include "SampleSlicer.h"
 #include "../Presets/ModulePresetManager.h"
 
 namespace f64 {
@@ -73,6 +74,13 @@ juce::ValueTree PadGrid::makeDefaultTree()
         p.setProperty("loopEnd", 1.0, nullptr);
         p.setProperty("loopOn", false, nullptr);
         p.setProperty("reverseOn", false, nullptr);
+        p.setProperty("layers", "", nullptr);
+        p.setProperty("layerMode", 0, nullptr);
+        p.setProperty("duckBy", 0, nullptr);
+        p.setProperty("duckAmount", 0.75, nullptr);
+        p.setProperty("duckRelease", 0.2, nullptr);
+        p.setProperty("bendRange", 0, nullptr);
+        p.setProperty("mpe", false, nullptr);
         p.setProperty("mute", false, nullptr);
         p.setProperty("solo", false, nullptr);
         t.appendChild(p, nullptr);
@@ -190,6 +198,12 @@ void PadGrid::syncAtomics(int pad)
     rt[(size_t) pad].loopEnd     = (float) (double) st.getProperty("loopEnd", 1.0);
     rt[(size_t) pad].loopOn      = bool(st.getProperty("loopOn", false));
     rt[(size_t) pad].reverseOn   = bool(st.getProperty("reverseOn", false));
+    rt[(size_t) pad].duckBy      = juce::jlimit(0, kNumPads, (int) st.getProperty("duckBy", 0));
+    rt[(size_t) pad].duckAmount  = juce::jlimit(0.f, 1.f, (float) (double) st.getProperty("duckAmount", 0.75));
+    rt[(size_t) pad].duckRelease = juce::jlimit(0.02f, 2.f, (float) (double) st.getProperty("duckRelease", 0.2));
+    rt[(size_t) pad].bendRange   = juce::jlimit(0, 48, (int) st.getProperty("bendRange", 0));
+    rt[(size_t) pad].mpe         = bool(st.getProperty("mpe", false));
+    rt[(size_t) pad].layerMode   = (int) st.getProperty("layerMode", 0);
     rt[(size_t) pad].isMuted     = bool(st.getProperty("mute", false));
     rt[(size_t) pad].isSolo      = bool(st.getProperty("solo", false));
 }
@@ -222,9 +236,215 @@ void PadGrid::reloadSamples()
                     smp = sm.loadFile(f);
             }
         }
+        auto layers = loadLayers(p);
         const juce::ScopedLock sl(rt[(size_t) p].lock);
         rt[(size_t) p].sample = smp;
+        rt[(size_t) p].layers.swap(layers);
     }
+}
+
+std::vector<SampleManager::Ptr> PadGrid::loadLayers(int pad)
+{
+    std::vector<SampleManager::Ptr> layers;
+    for (const auto& path : juce::StringArray::fromLines(tree.getChild(pad).getProperty("layers", "").toString()))
+    {
+        if (path.isEmpty() || ! juce::File::isAbsolutePath(path) || (int) layers.size() >= kMaxLayers - 1)
+            continue;
+        auto s = sm.findCached(path);
+        if (s == nullptr && juce::File(path).existsAsFile())
+            s = sm.loadFile(juce::File(path));
+        if (s != nullptr)
+            layers.push_back(std::move(s));
+    }
+    return layers;
+}
+
+bool PadGrid::canLoad(const juce::File& f)
+{
+    return f.hasFileExtension("wav;aif;aiff;flac;ogg;mp3");
+}
+
+void PadGrid::setPadParam(int pad, const char* base, float value)
+{
+    if (apvts != nullptr)
+        if (auto* p = apvts->getParameter(padParamId(pad, base)))
+            p->setValueNotifyingHost(p->convertTo0to1(value));
+}
+
+bool PadGrid::loadSamples(int pad, const juce::Array<juce::File>& files)
+{
+    if (pad < 0 || pad >= kNumPads)
+        return false;
+    juce::Array<juce::File> good;
+    for (const auto& f : files)
+        if (canLoad(f) && sm.loadFile(f) != nullptr)
+            good.add(f);
+    if (good.isEmpty())
+        return false;
+
+    auto st = tree.getChild(pad);
+    st.setProperty("name", good[0].getFileNameWithoutExtension(), nullptr);
+    for (const auto* id : { "sampleStart", "loopStart" }) st.setProperty(id, 0.0, nullptr);
+    for (const auto* id : { "sampleEnd", "loopEnd" })     st.setProperty(id, 1.0, nullptr);
+    for (const auto* id : { "loopOn", "reverseOn" })      st.setProperty(id, false, nullptr);
+    clearLayers(pad);
+    setSampleFile(pad, good[0]);
+    good.remove(0);
+    addLayers(pad, good);
+    setPadParam(pad, "src", (float) SRC_SAMPLE);
+    return true;
+}
+
+void PadGrid::addLayers(int pad, const juce::Array<juce::File>& files)
+{
+    if (pad < 0 || pad >= kNumPads || files.isEmpty())
+        return;
+    auto paths = juce::StringArray::fromLines(tree.getChild(pad).getProperty("layers", "").toString());
+    for (const auto& f : files)
+        if (canLoad(f) && sm.loadFile(f) != nullptr)
+            paths.add(f.getFullPathName());
+    paths.removeEmptyStrings();
+    while (paths.size() > kMaxLayers - 1)
+        paths.remove(paths.size() - 1);
+    tree.getChild(pad).setProperty("layers", paths.joinIntoString("\n"), nullptr);
+    auto layers = loadLayers(pad);
+    const juce::ScopedLock sl(rt[(size_t) pad].lock);
+    rt[(size_t) pad].layers.swap(layers);
+}
+
+void PadGrid::clearLayers(int pad)
+{
+    if (pad < 0 || pad >= kNumPads)
+        return;
+    tree.getChild(pad).setProperty("layers", "", nullptr);
+    std::vector<SampleManager::Ptr> none;
+    const juce::ScopedLock sl(rt[(size_t) pad].lock);
+    rt[(size_t) pad].layers.swap(none);
+}
+
+int PadGrid::getNumLayers(int pad) const
+{
+    auto& r = rt[(size_t) pad];
+    const juce::ScopedLock sl(r.lock);
+    return r.sample == nullptr ? 0 : 1 + (int) r.layers.size();
+}
+
+int PadGrid::countSlices(int pad) const
+{
+    if (pad < 0 || pad >= kNumPads)
+        return 0;
+    SampleManager::Ptr s;
+    {
+        const juce::ScopedLock sl(rt[(size_t) pad].lock);
+        s = rt[(size_t) pad].sample;
+    }
+    return s == nullptr ? 0 : (int) findHits(s->buffer, s->sampleRate, juce::jmin(kPadsPerBank, kNumPads - pad)).size();
+}
+
+int PadGrid::sliceAcrossPads(int pad)
+{
+    if (countSlices(pad) < 2)
+        return 0;
+    const auto s = rt[(size_t) pad].sample;
+    const juce::File file(tree.getChild(pad).getProperty("sample").toString());
+    const auto starts = findHits(s->buffer, s->sampleRate, juce::jmin(kPadsPerBank, kNumPads - pad));
+    const double length = (double) s->buffer.getNumSamples();
+    for (size_t i = 0; i < starts.size(); ++i)
+    {
+        const int p = pad + (int) i;
+        loadSamples(p, { file });
+        auto st = tree.getChild(p);
+        const double end = i + 1 < starts.size() ? (double) starts[i + 1] : length;
+        for (const auto* id : { "sampleStart", "loopStart" }) st.setProperty(id, starts[i] / length, nullptr);
+        for (const auto* id : { "sampleEnd", "loopEnd" })     st.setProperty(id, end / length, nullptr);
+        st.setProperty("name", file.getFileNameWithoutExtension() + " " + juce::String(i + 1), nullptr);
+        // Every slice cuts the one before it, as in the loop. They all share one sound to start with.
+        setPadParam(p, "chok", (float) kNumChokes);
+        for (const auto* base : { "tune", "satk", "sdec", "ssus", "srel", "lvl", "pan", "vcft" })
+            if (apvts != nullptr)
+                if (auto* q = apvts->getParameter(padParamId(p, base)))
+                    q->setValueNotifyingHost(p == pad ? q->getValue() : apvts->getParameter(padParamId(pad, base))->getValue());
+    }
+    return (int) starts.size();
+}
+
+juce::Array<int> PadGrid::padsForKit(const Kit& kit, int pad, bool byKey) const
+{
+    const auto value = [this](int p, const char* base)
+    {
+        auto* v = apvts == nullptr ? nullptr : apvts->getRawParameterValue(padParamId(p, base));
+        return v == nullptr ? 0 : juce::roundToInt(v->load());
+    };
+    juce::Array<int> pads;
+    for (int i = 0; i < (int) kit.sounds.size(); ++i)
+    {
+        int found = -1;
+        if (! byKey)
+            found = pad + i < kNumPads ? pad + i : -1;
+        else if (const int note = kit.sounds[(size_t) i].note; note >= 0)
+            for (int p = 0; p < kNumPads && found < 0; ++p)
+                if (value(p, "pmode") == 0 && value(p, "mnote") == note && ! pads.contains(p))
+                    found = p;
+        pads.add(found);
+    }
+    return pads;
+}
+
+int PadGrid::importKit(const Kit& kit, int pad, bool byKey)
+{
+    const auto pads = padsForKit(kit, pad, byKey);
+
+    // Choke groups that no other pad uses
+    bool taken[kNumChokes + 1] = {};
+    if (apvts != nullptr)
+        for (int p = 0; p < kNumPads; ++p)
+            if (! pads.contains(p))
+                taken[juce::jlimit(0, kNumChokes, juce::roundToInt(apvts->getRawParameterValue(padParamId(p, "chok"))->load()))] = true;
+    std::map<int, int> chokes;
+    const auto chokeFor = [&](int group)
+    {
+        if (group == 0)
+            return 0;
+        if (chokes.count(group) == 0)
+        {
+            int c = 1;
+            while (c < kNumChokes && taken[c])
+                ++c;
+            taken[c] = true;
+            chokes[group] = c;
+        }
+        return chokes[group];
+    };
+
+    float loudest = -200.f;
+    for (const auto& s : kit.sounds)
+        loudest = juce::jmax(loudest, s.gainDb);
+
+    int used = 0;
+    for (int i = 0; i < pads.size(); ++i)
+    {
+        const int p = pads[i];
+        const auto& s = kit.sounds[(size_t) i];
+        // More loudness steps than a pad has layers: thinned out, softest and loudest stay
+        juce::Array<juce::File> files;
+        const int n = juce::jmin(kMaxLayers, s.files.size());
+        for (int k = 0; k < n; ++k)
+            files.add(s.files[n < 2 ? 0 : k * (s.files.size() - 1) / (n - 1)]);
+        if (p < 0 || ! loadSamples(p, files))
+            continue;
+        auto st = tree.getChild(p);
+        st.setProperty("name", s.name, nullptr);
+        st.setProperty("layerMode", s.layerMode, nullptr);
+        setPadParam(p, "tune", s.semitones);
+        setPadParam(p, "pan",  s.pan);
+        setPadParam(p, "lvl",  0.55f * juce::Decibels::decibelsToGain(s.gainDb - loudest)); // 0.55 is a new pad's level
+        setPadParam(p, "chok", (float) chokeFor(s.choke));
+        setPadParam(p, "satk", 0.001f);
+        setPadParam(p, "ssus", 1.f);
+        setPadParam(p, "vcft", 0.f);
+        ++used;
+    }
+    return used;
 }
 
 void PadGrid::setSampleFile(int pad, const juce::File& f)
@@ -250,6 +470,7 @@ void PadGrid::clearSample(int pad)
     if (pad < 0 || pad >= kNumPads)
         return;
     tree.getChild(pad).setProperty("sample", "", nullptr);
+    clearLayers(pad);
     const juce::ScopedLock sl(rt[(size_t) pad].lock);
     rt[(size_t) pad].sample = nullptr;
 }
@@ -265,6 +486,7 @@ void PadGrid::copyPad(int from, int to)
         const juce::ScopedLock slFrom(rt[(size_t) from].lock);
         const juce::ScopedLock slTo(rt[(size_t) to].lock);
         rt[(size_t) to].sample = rt[(size_t) from].sample;
+        rt[(size_t) to].layers = rt[(size_t) from].layers;
     }
 
     if (apvts != nullptr)
@@ -295,6 +517,7 @@ void PadGrid::clearPad(int pad)
     st.setProperty("scriptOn", false, nullptr);
     st.setProperty("script", "", nullptr);
     st.setProperty("gainTrim", 1.0, nullptr);
+    clearLayers(pad);
     {
         const juce::ScopedLock sl(rt[(size_t) pad].lock);
         rt[(size_t) pad].sample = nullptr;

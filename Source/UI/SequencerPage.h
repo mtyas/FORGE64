@@ -1,6 +1,7 @@
 #pragma once
 #include <JuceHeader.h>
 #include "../Engine/StepSequencer.h"
+#include "../Engine/AudioCapture.h"
 #include "UICommon.h"
 #include <memory>
 #include <vector>
@@ -28,7 +29,8 @@ public:
         LOCK_VIEW_DRIVE,
         LOCK_VIEW_LEVEL,
         LOCK_VIEW_PAN,
-        LOCK_VIEW_RATCHET
+        LOCK_VIEW_RATCHET,
+        LOCK_VIEW_CONDITION
     };
 
     void setLockViewMode(StepLockViewMode mode);
@@ -75,7 +77,11 @@ private:
     int lastLoadedPresetId = 0;
 
     // Lock View & Quick Edit mode controls
-    std::unique_ptr<juce::TextButton> ratchetLockBtn;
+    std::unique_ptr<juce::TextButton> ratchetLockBtn, conditionLockBtn;
+    juce::TextButton fillBtn { "FILL" };
+    std::unique_ptr<juce::ButtonParameterAttachment> fillAttachment;
+    std::unique_ptr<MidiDragTile> midiTile;
+    std::unique_ptr<AudioDragTile> audioTile;
     StepLockViewMode lockViewMode = LOCK_VIEW_VELOCITY;
     std::unique_ptr<juce::Label> lockModeLabel;
     std::unique_ptr<juce::TextButton> velLockBtn;

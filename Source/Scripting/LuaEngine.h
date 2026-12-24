@@ -1,5 +1,7 @@
 #pragma once
 #include <JuceHeader.h>
+#include <array>
+#include <vector>
 #include "../Engine/PadDefs.h"
 
 #if FORGE64_SCRIPTING
@@ -20,6 +22,8 @@ namespace f64 {
 //     outL(i, v) / outR(i, v) -- write output sample
 //     n, sr                   -- block size, sample rate
 //     vel, age                -- trigger velocity, seconds since last hit
+//     lib.*                   -- ready-made oscillators, filters, delays: see LuaLibrary.h
+//     watch(name, value)      -- shows a value in the script editor
 //     param("level"|"tune"|"drive"|"fx1"...) -- effective pad DSP parameters
 //
 // Sandbox: base/table/string/math only (no io/os/package/load/dofile/print),
@@ -33,6 +37,11 @@ public:
     void setScript(int pad, const juce::String& code, bool enable);   // message thread
     bool enabledFor(int pad) const { return slots[(size_t) pad].enabled.load(); }
     juce::String errorFor(int pad) const;
+
+    /** What the pad's script shows with watch("name", value). Message thread only */
+    struct Watched { juce::String name; float value, low, high; };
+    std::vector<Watched> getWatched(int pad);
+    void watch(int pad, const char* name, float value);
 
     // Audio thread: runs the pad's process() in-place over the pad buffer.
     void process(int pad, float* L, float* R, int n, double sr,
@@ -51,6 +60,8 @@ public:
         bool trig = false;
         int note = 60;
         const PadParams* params = nullptr;
+        int pad = 0;
+        uint32_t* noiseSeed = nullptr; // the pad's own rnd() sequence
     };
 
     Ctx* activeCtxGet() { return activeCtx; } // used by C closures
@@ -61,8 +72,14 @@ private:
         juce::CriticalSection lock;      // setScript (message) vs process (audio)
         std::atomic<bool> enabled { false };
         juce::String error;
+
+        // A name is written before the count that makes it visible, and does not change after that
+        struct Watch { char name[24] {}; std::atomic<float> value { 0.f }, low { 0.f }, high { 0.f }; std::atomic<bool> fresh { true }; };
+        std::array<Watch, 8> watches;
+        std::atomic<int> numWatches { 0 };
 #if FORGE64_SCRIPTING
         lua_State* L = nullptr;
+        uint32_t noiseSeed = 123456789;
 #endif
     };
 

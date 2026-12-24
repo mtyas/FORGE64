@@ -2,9 +2,14 @@
 #include <JuceHeader.h>
 #include "PadDefs.h"
 #include "SampleManager.h"
+#include "KitImport.h"
 #include <atomic>
+#include <vector>
 
 namespace f64 {
+
+constexpr int kMaxLayers = 16;
+enum LayerMode { LAYER_VELOCITY = 0, LAYER_ROUND_ROBIN, LAYER_RANDOM };
 
 // Per-pad state that the audio thread touches lives here as atomics;
 // everything persistent lives in the PADS ValueTree.
@@ -12,13 +17,24 @@ struct PadRuntime
 {
     juce::CriticalSection lock;          // guards sample
     SampleManager::Ptr sample;
+    std::vector<SampleManager::Ptr> layers;      // more samples for the same pad, after "sample"
+    std::atomic<int>     layerMode { 0 };        // LayerMode
+    unsigned             layerCounter = 0;       // these two: audio thread only
+    uint32_t             layerRandom = 0x5EED64u;
     std::atomic<int64_t> lastHitStamp { 0 };
     std::atomic<float>   lastVel { 0.f };
     std::atomic<int>     lastNote { 60 };
     std::atomic<bool>    scriptOn { false };
     std::atomic<float>   gainTrim { 1.f };
     std::atomic<bool>    isMuted  { false };
+    std::atomic<int>     duckBy     { 0 };      // the pad (1..64) whose hits turn this one down, 0 = off
+    std::atomic<float>   duckAmount { 0.75f };
+    std::atomic<float>   duckRelease { 0.2f };  // seconds until it is back
     std::atomic<bool>    isSolo   { false };
+
+    // Chromatic pads
+    std::atomic<int>     bendRange { 0 };       // semitones that the pitch wheel bends, 0 = off
+    std::atomic<bool>    mpe       { false };   // one MIDI channel per key: each note bends and swells on its own
 
     // Sampler boundaries & playback modes
     std::atomic<float>   sampleStart { 0.f };
@@ -115,6 +131,23 @@ public:
 
     void reloadSamples();                               // message thread
     void setSampleFile(int pad, const juce::File& f);   // message thread
+
+    // Loads one or more files and switches the pad to sample playback. More than one makes layers. False if none can be read.
+    bool loadSamples(int pad, const juce::Array<juce::File>& files);
+    void addLayers(int pad, const juce::Array<juce::File>& files);
+    void clearLayers(int pad);
+    int  getNumLayers(int pad) const;                   // 0 = no sample, 1 = a single one
+    static bool canLoad(const juce::File& f);
+
+    // Cuts the pad's sample at its hits and spreads the slices over this pad and the next ones.
+    int  countSlices(int pad) const;
+    int  sliceAcrossPads(int pad);                      // returns the number of pads used
+
+    // Puts a kit from another sampler on the pads: in order from `pad` on, or each sound on the pad that plays its MIDI key.
+    // Returns the pads used.
+    juce::Array<int> padsForKit(const Kit& kit, int pad, bool byKey) const; // one per sound, -1 = no room
+    int  importKit(const Kit& kit, int pad, bool byKey);
+
     void copyPad(int from, int to);                     // message thread
     void clearPad(int pad);                             // message thread
     void clearSample(int pad);                          // message thread
@@ -122,6 +155,8 @@ public:
 
 private:
     void syncAtomics(int pad);
+    void setPadParam(int pad, const char* base, float value);
+    std::vector<SampleManager::Ptr> loadLayers(int pad);
     void valueTreePropertyChanged(juce::ValueTree& t, const juce::Identifier&) override;
 
     juce::ValueTree tree;

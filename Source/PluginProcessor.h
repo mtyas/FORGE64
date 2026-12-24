@@ -9,6 +9,7 @@
 #include "Engine/GlobalFX.h"
 #include "Engine/AuxBusManager.h"
 #include "Engine/MidiLearn.h"
+#include "Engine/AudioCapture.h"
 #include "Engine/StepSequencer.h"
 #include "Modulation/ModMatrix.h"
 #include "Scripting/LuaEngine.h"
@@ -89,6 +90,10 @@ public:
         }
     }
     void allNotesOff() { voices.allNotesOff(); }
+
+    // What was just played, to drag into the DAW
+    MidiCapture::Clip getPlayedMidi(int bars) const { return MidiCapture::withEvenHits(midiCapture.getLastBars(bars), [](int note) { return note; }); }
+    const AudioCapture& getPlayedAudio() const { return audioCapture; }
     int getLastTriggeredPad() const { return lastTriggeredPad.load(); }
     uint64_t getPadTriggerSerial() const { return padTriggerSerial.load(); }
 
@@ -181,6 +186,13 @@ private:
     std::vector<float> scratchL, scratchR;
     std::array<std::vector<VoicePool::TimedEvent>, kNumPads> padEvents;
     std::array<int, kNumPads> padTailHold {};
+    VoicePool::ChannelState channels;       // pitch wheel and pressure now
+    VoicePool::Expression expression;       // and through this block
+
+    // The last two hits of every pad, on the running clock, for the pads that duck to them
+    struct DuckHits { int64_t last = -(int64_t (1) << 40), previous = -(int64_t (1) << 40); };
+    std::array<DuckHits, kNumPads> duckHits {};
+    void applyDucking(int pad, int n, int64_t blockStart);
 
     // Multi-core per-pad rendering: each sounding pad gets its own buffer,
     // and the heavy per-pad DSP (Lua script + insert chain) runs in parallel.
@@ -188,19 +200,47 @@ private:
     {
         int pad = 0;
         bool runLua = false;
-        bool newTrig = false;
         bool lastTail = false;
-        float vel = 0.f;
-        double age = 0.0;
-        int note = 60;
-        float luaTuneOffset = 0.f;
         PadParams pp;
+
+        // Scripted pads: the hits in this block, and the note that was sounding before the first one
+        struct Hit
+        {
+            int pos = 0;
+            float vel = 0.f;
+            int note = 60;
+            int chan = 1;
+        };
+        std::array<Hit, 16> hits {};
+        int numHits = 0;
+        bool wasSounding = false;
+        Hit previous; // pos is negative: samples since that hit
+        float pitchMod = 0.f;
+
+        void addHit(const Hit& hit)
+        {
+            numHits = juce::jmin(numHits + 1, (int) hits.size());
+            hits[(size_t) numHits - 1] = hit;
+        }
     };
+    struct LastHit
+    {
+        int64_t time = 0;
+        float vel = 0.f;
+        int note = 60;
+        int chan = 1;
+    };
+    std::array<LastHit, kNumPads> lastScriptHit {};
     std::vector<float> padBuf;
     int padBufStride = 0;
     float* padBufL(int p) { return padBuf.data() + (size_t) p * 2 * (size_t) padBufStride; }
     float* padBufR(int p) { return padBufL(p) + padBufStride; }
     std::array<PadJob, kNumPads> padJobs {};
+    juce::MidiBuffer playedNotes; // every pad hit of the block, for the capture
+    MidiCapture midiCapture;
+    AudioCapture audioCapture;
+    std::atomic<float>* fillParam = nullptr;
+
     int numPadJobs = 0;
     int jobBlockSize = 0;
     double jobSampleRate = 48000.0;
@@ -210,6 +250,11 @@ private:
     std::array<std::vector<int>, 128> noteMap;
     std::array<int, 17> chromMap {};
     std::vector<RawMidiEv> rawEvents;
+    std::vector<StepSequencer::TriggerEvent> seqTriggers;
+
+    // Converted parameter values, reused while neither the knob nor its modulation moves
+    struct CachedValue { float normalised = -1.f, value = 0.f; };
+    std::array<std::array<CachedValue, kNumPadParams>, kNumPads> padValueCache {};
 
     std::atomic<int64_t> clock { 0 };
     std::atomic<int> currentBank { 0 };

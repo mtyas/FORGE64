@@ -2,6 +2,7 @@
 #include "UICommon.h"
 #include "../Scripting/ModuleScripts.h"
 #include "../Scripting/AIPromptHelper.h"
+#include "../Scripting/ScriptExamples.h"
 #include "../Presets/ModulePresetManager.h"
 
 namespace f64 {
@@ -16,7 +17,7 @@ LuaScriptEditorWindow::LuaScriptEditorWindow(Forge64Processor& processor, int pa
     content = std::make_unique<EditorContent>(proc, pad, *this);
     setContentNonOwned(content.get(), true);
     setResizable(true, true);
-    setResizeLimits(700, 520, 1920, 1200);
+    setResizeLimits(890, 520, 1920, 1200);
     centreWithSize(920, 700);
     setVisible(true);
 }
@@ -102,6 +103,12 @@ LuaScriptEditorWindow::EditorContent::EditorContent(Forge64Processor& p, int pad
     aiPromptBtn->onClick = [this] { AIPromptHelper::showAIPromptDialog(this); };
     addAndMakeVisible(aiPromptBtn.get());
 
+    examplesBtn = std::make_unique<juce::TextButton>("LIBRARY");
+    ui::styleButton(*examplesBtn);
+    examplesBtn->setTooltip("Complete scripts to start from, and the building blocks of lib to insert");
+    examplesBtn->onClick = [this] { showExamples(); };
+    addAndMakeVisible(examplesBtn.get());
+
     codeEditor = std::make_unique<juce::TextEditor>();
     codeEditor->setMultiLine(true);
     codeEditor->setReturnKeyStartsNewLine(true);
@@ -123,6 +130,7 @@ LuaScriptEditorWindow::EditorContent::EditorContent(Forge64Processor& p, int pad
     addAndMakeVisible(consoleOutput.get());
 
     setPad(pad);
+    startTimerHz(10);
 }
 
 void LuaScriptEditorWindow::EditorContent::setPad(int newPad)
@@ -161,14 +169,14 @@ void LuaScriptEditorWindow::EditorContent::setPad(int newPad)
     {
         statusLabel->setText("READY / ACTIVE", juce::dontSendNotification);
         statusLabel->setColour(juce::Label::textColourId, juce::Colour(0xFF70E000));
-        consoleOutput->setText("Lua DSP engine running cleanly.\nAPI: outL(i,v), outR(i,v), inL(i), inR(i), param(\"tune\"|\"decay\"|\"drive\"|\"p1\"..\"p5\"), rnd(), vel, age, trig, n, sr",
-                              juce::dontSendNotification);
+        showInConsole("Lua DSP engine running cleanly.\nAPI: outL(i,v), outR(i,v), inL(i), inR(i), param(\"tune\"|\"decay\"|\"drive\"|\"p1\"..\"p5\"), rnd(), vel, age, trig, n, sr\n"
+                      "lib: ready-made oscillators, filters and delays (see LIBRARY). watch(\"name\", value) shows a value here while the pad plays.");
     }
     else
     {
         statusLabel->setText("COMPILE/RUNTIME ERROR", juce::dontSendNotification);
         statusLabel->setColour(juce::Label::textColourId, ui::accentHot());
-        consoleOutput->setText("ERROR: " + err, juce::dontSendNotification);
+        showInConsole("ERROR: " + readableError(err));
     }
 }
 
@@ -202,18 +210,108 @@ void LuaScriptEditorWindow::EditorContent::compileAndApply()
     {
         statusLabel->setText("COMPILED OK", juce::dontSendNotification);
         statusLabel->setColour(juce::Label::textColourId, juce::Colour(0xFF70E000));
-        consoleOutput->setText("Compilation successful! Script applied to Pad audio engine.\nTimestamp: " + juce::Time::getCurrentTime().formatted("%H:%M:%S"),
-                              juce::dontSendNotification);
+        showInConsole("Compilation successful! Script applied to Pad audio engine.\nTimestamp: " + juce::Time::getCurrentTime().formatted("%H:%M:%S"));
     }
     else
     {
         statusLabel->setText("COMPILE ERROR", juce::dontSendNotification);
         statusLabel->setColour(juce::Label::textColourId, ui::accentHot());
-        consoleOutput->setText("COMPILATION FAILED:\n" + err, juce::dontSendNotification);
+        showInConsole("COMPILATION FAILED:\n" + readableError(err));
+        selectErrorLine(err);
     }
 
+    wasRunning = err.isEmpty();
     if (ownerWindow.onScriptChanged)
         ownerWindow.onScriptChanged();
+}
+
+void LuaScriptEditorWindow::EditorContent::showInConsole(const juce::String& text)
+{
+    consoleText = text;
+    consoleOutput->setText(text, juce::dontSendNotification);
+}
+
+juce::String LuaScriptEditorWindow::EditorContent::readableError(const juce::String& error)
+{
+    return error.replace("f64pad:", "line ");
+}
+
+void LuaScriptEditorWindow::EditorContent::selectErrorLine(const juce::String& error)
+{
+    const int line = error.fromFirstOccurrenceOf("f64pad:", false, false).getIntValue();
+    if (line <= 0)
+        return;
+    const auto code = codeEditor->getText();
+    int start = 0;
+    for (int i = 1; i < line && start >= 0; ++i)
+        start = code.indexOfChar(start, '\n') + 1;
+    const int end = code.indexOfChar(start, '\n');
+    codeEditor->setHighlightedRegion({ start, end < 0 ? code.length() : end });
+}
+
+void LuaScriptEditorWindow::EditorContent::timerCallback()
+{
+    if (! isShowing())
+        return;
+
+    // A script can also stop while it plays
+    const bool running = proc.lua().enabledFor(pad);
+    if (wasRunning && ! running)
+    {
+        if (const auto err = proc.lua().errorFor(pad); err.isNotEmpty())
+        {
+            statusLabel->setText("STOPPED BY AN ERROR", juce::dontSendNotification);
+            statusLabel->setColour(juce::Label::textColourId, ui::accentHot());
+            showInConsole("THE SCRIPT STOPPED WHILE PLAYING:\n" + readableError(err));
+        }
+    }
+    wasRunning = running;
+
+    const auto watched = proc.lua().getWatched(pad);
+    if (watched.empty())
+        return;
+    juce::String text;
+    for (const auto& w : watched)
+        text << w.name.paddedRight(' ', 24) << juce::String(w.value, 4).paddedLeft(' ', 12)
+             << "    from " << juce::String(w.low, 4) << " to " << juce::String(w.high, 4) << "\n";
+    if (! running)
+        text << consoleText;
+    if (text != consoleOutput->getText())
+        consoleOutput->setText(text, juce::dontSendNotification);
+}
+
+void LuaScriptEditorWindow::EditorContent::showExamples()
+{
+    juce::PopupMenu menu;
+    menu.addSectionHeader("Replace the script with");
+    for (const auto& example : scriptExamples())
+        menu.addItem(example.name, [safe = juce::Component::SafePointer<EditorContent>(this), &example]
+        {
+            if (safe == nullptr) return;
+            safe->codeEditor->setText(example.code, juce::dontSendNotification);
+            safe->compileAndApply();
+        });
+    menu.addSeparator();
+    menu.addSectionHeader("Insert at the cursor");
+    static const char* const blocks[][2] = {
+        { "Sine", "local osc = lib.sine()  -- osc(hz)\n" },
+        { "Saw", "local saw = lib.saw()  -- saw(hz)\n" },
+        { "Square", "local square = lib.square()  -- square(hz, width 0..1)\n" },
+        { "Envelope", "local env = lib.env()  -- env(attack seconds, decay seconds); env:reset() starts it\n" },
+        { "Low-pass", "local low = lib.lowpass()  -- low(x, hz, resonance 0..1)\n" },
+        { "Band-pass", "local band = lib.bandpass()  -- band(x, hz, resonance 0..1)\n" },
+        { "High-pass", "local high = lib.highpass()  -- high(x, hz, resonance 0..1)\n" },
+        { "Delay", "local echo = lib.delay(1)  -- echo(x, seconds, feedback -1..1)\n" },
+        { "String", "local string1 = lib.string()  -- string1(x, hz, decay seconds, brightness 0..1)\n" },
+        { "Watch a value", "watch(\"name\", value)\n" } };
+    for (const auto& block : blocks)
+        menu.addItem(block[0], [safe = juce::Component::SafePointer<EditorContent>(this), text = block[1]]
+        {
+            if (safe == nullptr) return;
+            safe->codeEditor->insertTextAtCaret(text);
+            safe->codeEditor->grabKeyboardFocus();
+        });
+    menu.showMenuAsync(juce::PopupMenu::Options().withTargetComponent(examplesBtn.get()));
 }
 
 void LuaScriptEditorWindow::EditorContent::revertToFactory()
@@ -253,7 +351,7 @@ void LuaScriptEditorWindow::EditorContent::exportScript()
         if (result != juce::File{})
         {
             result.replaceWithText(codeEditor->getText());
-            consoleOutput->setText("Exported script to: " + result.getFullPathName(), juce::dontSendNotification);
+            showInConsole("Exported script to: " + result.getFullPathName());
         }
     });
 }
@@ -303,8 +401,9 @@ void LuaScriptEditorWindow::EditorContent::resized()
     placeBtn(importBtn, 60);
     placeBtn(clearBtn, 50);
     placeBtn(aiPromptBtn, 84);
+    placeBtn(examplesBtn, 66);
 
-    const int consoleH = 92;
+    const int consoleH = 128; // room for the 8 watched values
     codeEditor->setBounds(10, 60, w - 20, h - 60 - consoleH - 12);
     consoleOutput->setBounds(10, h - consoleH - 6, w - 20, consoleH);
 }

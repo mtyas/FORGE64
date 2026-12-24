@@ -94,7 +94,8 @@ private:
     mutable juce::SpinLock cacheLock;
     std::shared_ptr<const Cache> cache;
     std::shared_ptr<const Cache> cacheLive;                    // audio thread only
-    std::unordered_map<std::string, float> destOffsets;        // audio thread only
+    std::unordered_map<std::string, float> destOffsets;        // audio thread only; entries are kept and zeroed
+    bool anyOffsets = false;
 
     struct VoiceEnvRef { int srcIdx; int inst; };
     std::array<std::vector<VoiceEnvRef>, kMaxVoices> voiceEnvs; // audio thread only

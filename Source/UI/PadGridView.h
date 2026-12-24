@@ -30,7 +30,10 @@ public:
     void resized() override;
     void tick();          // hit-flash animation, driven by the editor timer
     void refreshPads();   // full repaint after state changes
-    void chooseSampleFor(int pad);
+    void chooseSampleFor(int pad, bool addLayers = false);
+    void confirmSlice(int pad);
+    void chooseKit(int pad, bool folder);
+    void confirmKit(int pad, const juce::File& file);
     void choosePadPreset(int pad, bool save);
     void confirmPastePad(int pad);
 

@@ -251,6 +251,7 @@ bool PresetManager::cutPad(int pad)
     auto state = kit.getChildWithName("PADS").getChild(pad);
     state.setProperty("name", "", nullptr);
     state.setProperty("sample", "", nullptr);
+    state.setProperty("layers", "", nullptr);
     state.setProperty("script", "", nullptr);
     state.setProperty("scriptOn", false, nullptr);
     for (const auto& definition : kPadParams)
