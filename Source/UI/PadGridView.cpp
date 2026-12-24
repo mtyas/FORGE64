@@ -546,7 +546,7 @@ void PadGridView::confirmKit(int pad, const juce::File& file)
     const int byKey   = (int) count(processor.grid().padsForKit(*kit, pad, true));
     auto text = kit->name + " has " + juce::String((int) kit->sounds.size()) + (kit->sounds.size() == 1 ? " sound" : " sounds");
     if (kit->missing > 0)
-        text << " (" << kit->missing << " sample files are missing)";
+        text << " (" << kit->missing << (kit->missing == 1 ? " sample file is missing)" : " sample files are missing)");
     text << ". The import replaces the sounds on the pads it uses.\n\nIn order: " << (inOrder == 1 ? "PAD " + juce::String(pad + 1)
         : "PAD " + juce::String(pad + 1) + " to PAD " + juce::String(pad + inOrder)) + ".";
     if (byKey > 0)
