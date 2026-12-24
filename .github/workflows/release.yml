@@ -92,48 +92,43 @@ jobs:
           cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
 
       - name: Build Targets
+        shell: bash
         run: |
-          cmake --build build --config Release --parallel
+          .github/scripts/run.sh cmake --build build --config Release --parallel 4
 
       - name: Run Audio Tests (Windows)
         if: runner.os == 'Windows'
-        shell: pwsh
+        shell: bash
         run: |
-          $testExe = Get-ChildItem -Path build -Recurse -Filter "test_audio.exe" | Select-Object -First 1
-          if ($testExe) {
-            Write-Host "Running $($testExe.FullName)..."
-            & $testExe.FullName
-            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-            & $testExe.FullName --bank-lock-regression
-            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-            & $testExe.FullName --dsp-midi-regression
-            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          } else {
-            Write-Host "test_audio.exe not found, skipping."
-          }
+          TEST_BIN=$(find build -name test_audio.exe -type f | head -n 1)
+          .github/scripts/run.sh "$TEST_BIN"
+          .github/scripts/run.sh "$TEST_BIN" --bank-lock-regression
+          .github/scripts/run.sh "$TEST_BIN" --dsp-midi-regression
 
       - name: Run Audio Tests (macOS)
         if: runner.os == 'macOS'
+        shell: bash
         run: |
           TEST_BIN=$(find build -name "test_audio" -type f | head -n 1)
           if [ -n "$TEST_BIN" ] && [ -x "$TEST_BIN" ]; then
             echo "Running $TEST_BIN..."
-            "$TEST_BIN"
-            "$TEST_BIN" --bank-lock-regression
-            "$TEST_BIN" --dsp-midi-regression
+            .github/scripts/run.sh "$TEST_BIN"
+            .github/scripts/run.sh "$TEST_BIN" --bank-lock-regression
+            .github/scripts/run.sh "$TEST_BIN" --dsp-midi-regression
           else
             echo "test_audio not found, skipping."
           fi
 
       - name: Run Audio Tests (Linux)
         if: runner.os == 'Linux'
+        shell: bash
         run: |
           TEST_BIN=$(find build -name "test_audio" -type f | head -n 1)
           if [ -n "$TEST_BIN" ] && [ -x "$TEST_BIN" ]; then
             echo "Running xvfb-run -a $TEST_BIN..."
-            xvfb-run -a "$TEST_BIN"
-            xvfb-run -a "$TEST_BIN" --bank-lock-regression
-            xvfb-run -a "$TEST_BIN" --dsp-midi-regression
+            .github/scripts/run.sh xvfb-run -a "$TEST_BIN"
+            .github/scripts/run.sh xvfb-run -a "$TEST_BIN" --bank-lock-regression
+            .github/scripts/run.sh xvfb-run -a "$TEST_BIN" --dsp-midi-regression
           else
             echo "test_audio not found, skipping."
           fi
