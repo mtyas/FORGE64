@@ -1174,6 +1174,14 @@ void Forge64Processor::processBlock(juce::AudioBuffer<float>& buffer, juce::Midi
     // 5b) Parallel: every queued pad is independent (own Lua VM, own PadChain, own buffer).
     workerPool.run(numPadJobs, &Forge64Processor::runPadJob, this);
 
+    // Pads that make room for another one (a bass for the kick). The source also works when it is muted.
+    for (int j = 0; j < numPadJobs; ++j)
+        applyDucking(padJobs[(size_t) j].pad, n, clockNow - n);
+    for (size_t p = 0; p < (size_t) kNumPads; ++p)
+        for (const auto& ev : padEvents[p])
+            if (! ev.ev.isOff)
+                duckHits[p] = { clockNow - n + ev.pos, duckHits[p].last };
+
     // 5c) Serial mix of the rendered pad buffers into buses and aux sends.
     for (int j = 0; j < numPadJobs; ++j)
     {
@@ -1292,6 +1300,47 @@ void Forge64Processor::processBlock(juce::AudioBuffer<float>& buffer, juce::Midi
     midiCapture.record(playedNotes, n, getSampleRate(), bpm, 4.0, sequencing, position);
     if (totalCh >= 2)
         audioCapture.record(buffer.getReadPointer(0), buffer.getReadPointer(1), n, bpm, 4.0, sequencing, position);
+}
+
+// Turns a pad down at each hit of its source: 3 ms down, then back up over the release time.
+void Forge64Processor::applyDucking(int pad, int n, int64_t blockStart)
+{
+    auto& rt = gridPtr->runtime(pad);
+    const int source = rt.duckBy.load() - 1;
+    const float amount = rt.duckAmount.load();
+    if (source < 0 || source >= kNumPads || source == pad || amount <= 0.f)
+        return;
+
+    auto hits = duckHits[(size_t) source];
+    const auto& events = padEvents[(size_t) source];
+    const double sr = getSampleRate() > 0. ? getSampleRate() : 48000.;
+    const float down = 1.f / (float) (0.003 * sr), up = 1.f / (float) (rt.duckRelease.load() * sr);
+    const float longest = 0.003f * (float) sr + 1.f / up;
+    if (events.empty() && (float) (blockStart - hits.last) > longest)
+        return;
+
+    const auto depth = [&](int64_t age)
+    {
+        if (age < 0) return 0.f;
+        const float falling = (float) age * down;
+        if (falling < 1.f) return falling;
+        const float left = 1.f - ((float) age - 1.f / down) * up;
+        return left <= 0.f ? 0.f : left * left * (3.f - 2.f * left);
+    };
+
+    float* L = padBufL(pad);
+    float* R = padBufR(pad);
+    size_t next = 0;
+    for (int i = 0; i < n; ++i)
+    {
+        for (; next < events.size() && events[next].pos <= i; ++next)
+            if (! events[next].ev.isOff)
+                hits = { blockStart + i, hits.last };
+        const int64_t now = blockStart + i;
+        const float g = 1.f - amount * juce::jmax(depth(now - hits.last), depth(now - hits.previous));
+        L[i] *= g;
+        R[i] *= g;
+    }
 }
 
 // ---------------------------------------------------------------------------

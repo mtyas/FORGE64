@@ -83,6 +83,27 @@ void VoicePool::applyEvent(const VoiceEvent& e, double sr, const PadParams& pp, 
     {
         const juce::ScopedLock sl(rt.lock);
         smp = rt.sample;
+        // More than one sample: the velocity, the turn or chance decides
+        if (smp != nullptr && ! rt.layers.empty())
+        {
+            const int count = 1 + (int) rt.layers.size();
+            const int mode = rt.layerMode.load();
+            int pick = 0;
+            if (mode == LAYER_VELOCITY)
+                pick = juce::jlimit(0, count - 1, (int) (e.vel * (float) count));
+            else if (mode == LAYER_ROUND_ROBIN)
+                pick = (int) (rt.layerCounter++ % (unsigned) count);
+            else
+            {
+                // Never the same one twice in a row
+                rt.layerRandom = rt.layerRandom * 1664525u + 1013904223u;
+                pick = (int) (rt.layerCounter % (unsigned) count);
+                pick = (pick + 1 + (int) ((rt.layerRandom >> 8) % (unsigned) (count - 1))) % count;
+                rt.layerCounter = (unsigned) pick;
+            }
+            if (pick > 0)
+                smp = rt.layers[(size_t) (pick - 1)];
+        }
     }
 
     // Count active voices and find candidates for voice stealing

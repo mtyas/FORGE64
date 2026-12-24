@@ -1523,7 +1523,7 @@ void PadEditor::chooseSample()
         const auto f = fc.getResult();
         if (f.existsAsFile())
         {
-            safe->proc.grid().setSampleFile(safe->pad, f);
+            safe->proc.grid().loadSamples(safe->pad, { f });
             safe->updateSampleLabel();
             if (safe->waveformDisplay != nullptr)
                 safe->waveformDisplay->refresh();

@@ -187,6 +187,11 @@ private:
     std::array<std::vector<VoicePool::TimedEvent>, kNumPads> padEvents;
     std::array<int, kNumPads> padTailHold {};
 
+    // The last two hits of every pad, on the running clock, for the pads that duck to them
+    struct DuckHits { int64_t last = -(int64_t (1) << 40), previous = -(int64_t (1) << 40); };
+    std::array<DuckHits, kNumPads> duckHits {};
+    void applyDucking(int pad, int n, int64_t blockStart);
+
     // Multi-core per-pad rendering: each sounding pad gets its own buffer,
     // and the heavy per-pad DSP (Lua script + insert chain) runs in parallel.
     struct PadJob

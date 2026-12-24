@@ -103,7 +103,10 @@ The Pad Grid provides immediate access to all 64 pads organized in four banks of
 - **Audition Hit**: Left-click any pad to trigger a preview hit at standard velocity.
 - **Select / Edit Pad**: Click `EDIT` on any pad to jump directly to the Pad Editor.
 - **Mute / Solo (`M` / `S`)**: Mute or solo pads independently. Soloing overrides non-soloed pads.
-- **Sample Drag & Drop**: Drag any `.wav`, `.aif`, `.flac`, or `.ogg` file from your desktop or file browser directly onto a pad to immediately switch it to sample playback.
+- **Sample Drag & Drop**: Drag any `.wav`, `.aif`, `.flac`, or `.ogg` file from your desktop or file browser directly onto a pad to immediately switch it to sample playback. Drop several files at once to make layers.
+- **Layers**: A pad can hold up to 16 samples. Right-click it and use **Load Sample** (pick several files) or **Add Layers**, then choose how they play under **Layers**: by velocity (the first file is the softest), round robin, or random without repeats. All layers share the pad's start, end and loop points.
+- **Slice Sample Across Pads**: Right-click a pad with a drum loop on it. FORGE64 finds the hits and puts one on each of the following pads (up to 16), after telling you which pads it will replace. The slices share a choke group, so each one cuts the one before, as in the loop.
+- **Duck**: Right-click a pad and choose another pad under **Duck > When this pad hits**. Every hit there turns this pad and its sends down by the chosen amount, and it comes back over the release time. It also works when the other pad is muted, so a silent pad can do the pumping.
 - **Pad Copy (Alt + Drag)**: Hold `Alt` and drag one pad onto another to duplicate its entire sound design, parameters, and script.
 - **Bank Colors**: Pads are color-coded per bank (Bank A: Steel Blue, Bank B: Forest Green, Bank C: Molten Amber, Bank D: Royal Purple) for instant visual orientation during live sessions.
 

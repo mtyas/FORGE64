@@ -5,7 +5,8 @@
 namespace f64 {
 
 // ---------------------------------------------------------------------------
-class PadGridView::PadCell : public juce::Component, public juce::DragAndDropTarget
+class PadGridView::PadCell : public juce::Component, public juce::DragAndDropTarget,
+                             public juce::FileDragAndDropTarget
 {
 public:
     PadCell(PadGridView& o) : owner(o)
@@ -258,16 +259,30 @@ public:
         }
         else if (details.description.isArray())
         {
+            juce::StringArray files;
             for (int i = 0; i < details.description.size(); ++i)
-            {
-                const juce::File f(details.description[i].toString());
-                if (f.existsAsFile())
-                {
-                    owner.proc().grid().setSampleFile(pad, f);
-                    break;
-                }
-            }
+                files.add(details.description[i].toString());
+            filesDropped(files, 0, 0);
         }
+        owner.refreshPads();
+    }
+
+    // Files from the desktop. Several at once become layers of one pad.
+    bool isInterestedInFileDrag(const juce::StringArray& files) override
+    {
+        for (const auto& f : files)
+            if (PadGrid::canLoad(juce::File(f)))
+                return true;
+        return false;
+    }
+    void fileDragEnter(const juce::StringArray&, int, int) override { flash = 1.0; vel = 1.f; repaint(); }
+    void filesDropped(const juce::StringArray& files, int, int) override
+    {
+        juce::Array<juce::File> list;
+        for (const auto& f : files)
+            list.add(juce::File(f));
+        if (owner.proc().grid().loadSamples(pad, list))
+            owner.proc().triggerAudition(pad);
         owner.refreshPads();
     }
 
@@ -302,7 +317,36 @@ private:
         menu.addItem(23, "Copy Pad");
         menu.addItem(24, "Paste Pad...", owner.proc().presets().hasPadClipboard());
         menu.addSeparator();
-        menu.addItem(1, "Load Sample...");
+        auto& grid = owner.proc().grid();
+        const int layers = grid.getNumLayers(pad);
+        menu.addItem(1, "Load Sample... (several make layers)");
+        menu.addItem(6, "Add Layers...", layers > 0);
+        juce::PopupMenu modes;
+        const int mode = grid.runtime(pad).layerMode.load();
+        modes.addItem(30, "Velocity (first file = softest)", true, mode == LAYER_VELOCITY);
+        modes.addItem(31, "Round Robin", true, mode == LAYER_ROUND_ROBIN);
+        modes.addItem(32, "Random", true, mode == LAYER_RANDOM);
+        modes.addSeparator();
+        modes.addItem(33, "Remove Extra Layers");
+        menu.addSubMenu("Layers (" + juce::String(layers) + ")", modes, layers > 1);
+        juce::PopupMenu duck, by, amount, release;
+        auto& runtime = grid.runtime(pad);
+        by.addItem(100, "Off", true, runtime.duckBy.load() == 0);
+        const int firstOfBank = pad / kPadsPerBank * kPadsPerBank;
+        for (int p = firstOfBank; p < firstOfBank + kPadsPerBank; ++p)
+            if (p != pad)
+                by.addItem(101 + p, "Pad " + juce::String(p + 1) + "  " + grid.padState(p).getProperty("name").toString(), true, runtime.duckBy.load() == p + 1);
+        for (int i = 0; i < 4; ++i)
+        {
+            const auto close = [](float a, float b) { return std::abs(a - b) < 0.001f; };
+            amount.addItem(200 + i, juce::String(25 * (i + 1)) + " %", true, close(runtime.duckAmount.load(), 0.25f * (float) (i + 1)));
+            release.addItem(210 + i, juce::String(100 << i) + " ms", true, close(runtime.duckRelease.load(), 0.1f * (float) (1 << i)));
+        }
+        duck.addSubMenu("When this pad hits", by);
+        duck.addSubMenu("Amount", amount);
+        duck.addSubMenu("Release", release);
+        menu.addSubMenu("Duck", duck, true, nullptr, runtime.duckBy.load() > 0);
+        menu.addItem(7, "Slice Sample Across Pads...", layers > 0);
         menu.addItem(2, "Clear Sample");
         menu.addItem(3, "Clear Pad (keeps params)");
         menu.addSeparator();
@@ -330,8 +374,20 @@ private:
             }
             else if (result == 24)
                 cell.owner.confirmPastePad(cell.pad);
-            else if (result == 1)
-                cell.owner.chooseSampleFor(cell.pad);
+            else if (result == 1 || result == 6)
+                cell.owner.chooseSampleFor(cell.pad, result == 6);
+            else if (result == 7)
+                cell.owner.confirmSlice(cell.pad);
+            else if (result >= 30 && result <= 32)
+                cell.owner.proc().grid().padState(cell.pad).setProperty("layerMode", result - 30, nullptr);
+            else if (result >= 100 && result <= 100 + kNumPads)
+                cell.owner.proc().grid().padState(cell.pad).setProperty("duckBy", result - 100, nullptr);
+            else if (result >= 200 && result < 204)
+                cell.owner.proc().grid().padState(cell.pad).setProperty("duckAmount", 0.25 * (result - 199), nullptr);
+            else if (result >= 210 && result < 214)
+                cell.owner.proc().grid().padState(cell.pad).setProperty("duckRelease", 0.1 * (1 << (result - 210)), nullptr);
+            else if (result == 33)
+                cell.owner.proc().grid().clearLayers(cell.pad);
             else if (result == 2)
             {
                 cell.owner.proc().grid().clearSample(cell.pad);
@@ -431,7 +487,7 @@ void PadGridView::resized()
                                      r.getY() + (i / 4) * (ch + gap), cw, ch);
 }
 
-void PadGridView::chooseSampleFor(int pad)
+void PadGridView::chooseSampleFor(int pad, bool addLayers)
 {
     chooser = std::make_unique<juce::FileChooser>(
         "Load sample for PAD " + juce::String(pad + 1), juce::File(),
@@ -439,18 +495,41 @@ void PadGridView::chooseSampleFor(int pad)
 
     juce::Component::SafePointer<PadGridView> safe(this);
     chooser->launchAsync(juce::FileBrowserComponent::openMode
-                             | juce::FileBrowserComponent::canSelectFiles,
-                         [safe, pad](const juce::FileChooser& fc)
+                             | juce::FileBrowserComponent::canSelectFiles
+                             | juce::FileBrowserComponent::canSelectMultipleItems,
+                         [safe, pad, addLayers](const juce::FileChooser& fc)
     {
         if (safe == nullptr)
             return;
-        const auto f = fc.getResult();
-        if (f != juce::File())
-        {
-            safe->processor.grid().setSampleFile(pad, f);
-            safe->refreshPads();
-        }
+        auto files = fc.getResults();
+        files.sort();
+        if (addLayers) safe->processor.grid().addLayers(pad, files);
+        else           safe->processor.grid().loadSamples(pad, files);
+        safe->refreshPads();
     });
+}
+
+void PadGridView::confirmSlice(int pad)
+{
+    const int slices = processor.grid().countSlices(pad);
+    if (slices < 2)
+    {
+        juce::AlertWindow::showMessageBoxAsync(juce::MessageBoxIconType::InfoIcon, "Slice sample",
+            "There is only one hit in this sample.", "OK", this);
+        return;
+    }
+    juce::Component::SafePointer<PadGridView> safe(this);
+    juce::AlertWindow::showOkCancelBox(juce::MessageBoxIconType::QuestionIcon, "Slice sample?",
+        "Found " + juce::String(slices) + " hits. They will replace the sounds on PAD " + juce::String(pad + 1)
+            + " to PAD " + juce::String(pad + slices) + ".",
+        "Slice", "Cancel", this, juce::ModalCallbackFunction::create([safe, pad](int result)
+        {
+            if (safe != nullptr && result == 1)
+            {
+                safe->processor.grid().sliceAcrossPads(pad);
+                safe->refreshPads();
+            }
+        }));
 }
 
 void PadGridView::choosePadPreset(int pad, bool save)
