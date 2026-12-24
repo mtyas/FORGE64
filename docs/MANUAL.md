@@ -379,7 +379,44 @@ param("pan")     -- Pad stereo pan (-1.0 to +1.0)
 -- Fast Math:
 rnd()            -- Fast uniform PRNG [0.0, 1.0)
 sin, cos, tan, exp, log, tanh, abs, min, max, clamp
+
+-- Debugging:
+watch("name", value)  -- Shows the value below the script, with its lowest and highest since the last look (up to 8 names)
 ```
+
+### Ready-Made Building Blocks: `lib`
+`lib` has the parts that most sounds are made of. They run as compiled code, so they cost far less CPU than the same thing written in Lua. Make each block **once, outside `process()`**, then call it for every sample:
+
+```lua
+local osc, filter, env = lib.saw(), lib.lowpass(), lib.env()
+
+function process()
+    if trig then env:reset() end
+    for i = 0, n - 1 do
+        local x = filter(osc(110), 800, 0.5) * env(0.002, 0.4) * vel
+        outL(i, x) outR(i, x)
+    end
+end
+```
+
+| Make it | Use it for every sample | What it does |
+|---|---|---|
+| `lib.sine()` | `osc(hz)` | Sine wave |
+| `lib.saw()` | `osc(hz)` | Sawtooth with little aliasing |
+| `lib.square()` | `osc(hz, width)` | Square or pulse wave; width 0 to 1, 0.5 if left out |
+| `lib.env()` | `env(attack, decay)` | Rises in `attack` seconds, then falls by 60 dB in `decay` seconds. `env:reset()` starts it again |
+| `lib.lowpass()`, `lib.bandpass()`, `lib.highpass()` | `filter(x, hz, resonance)` | Filters, 12 dB per octave; resonance 0 to 1 |
+| `lib.delay(longest)` | `delay(x, seconds, feedback)` | Echo of up to 2 seconds; the output is the echo alone |
+| `lib.string()` | `string(x, hz, decay, brightness)` | A string that `x` plucks, hits or bows |
+
+Every block has `:reset()`. `lib.hz(note)` turns a MIDI note into a frequency, and `lib.drive(x, amount)` adds soft distortion (0 to 1).
+
+The **LIBRARY** button has five complete scripts to start from (kick, plucked string, acid bass, metal hat, ping-pong echo) and inserts any of the blocks at the cursor.
+
+### Finding Mistakes
+- When a script does not compile, its faulty line is selected and named in the console.
+- When a script stops while it plays, the editor says so at once, with the line.
+- Put `watch("name", value)` anywhere in a script to follow a value while the pad plays.
 
 ### Using the Built-in AI Agent Prompt Generator
 Click the **AI AGENT PROMPT** button inside the Lua Editor or Pad Editor:

@@ -178,7 +178,7 @@ Pre-compiled binary packages for **Windows**, **macOS** (Universal), and **Linux
 
 - **C++20 & JUCE 8 Framework**: Fully vector-optimized DSP pipeline.
 - **Zero-Allocation Audio Thread**: Real-time memory safety ensures zero audio dropouts or buffer underruns at 32-sample buffer sizes.
-- **Embedded Lua 5.4 Runtime**: Sandboxed real-time JIT-ready scripting environment.
+- **Embedded Lua 5.4 Runtime**: Sandboxed real-time JIT-ready scripting environment, with ready-made oscillators, filters, envelopes, echoes and strings (`lib`), example scripts, live value watching and errors that point to their line.
 
 ### Building from Source
 

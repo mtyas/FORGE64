@@ -1,4 +1,5 @@
 #include "LuaEngine.h"
+#include "LuaLibrary.h"
 #include <array>
 #include <cstdlib>
 #include <cstring>
@@ -24,6 +25,44 @@ juce::String LuaEngine::errorFor(int pad) const
         return {};
     const juce::ScopedLock sl(slots[(size_t) pad].lock);
     return slots[(size_t) pad].error;
+}
+
+void LuaEngine::watch(int pad, const char* name, float value)
+{
+    auto& s = slots[(size_t) pad];
+    const int count = s.numWatches.load(std::memory_order_relaxed);
+    int i = 0;
+    while (i < count && std::strncmp(s.watches[(size_t) i].name, name, sizeof(Slot::Watch::name) - 1) != 0)
+        ++i;
+    if (i == (int) s.watches.size())
+        return;
+    auto& w = s.watches[(size_t) i];
+    if (i == count)
+    {
+        std::strncpy(w.name, name, sizeof(w.name) - 1);
+        w.fresh = true;
+    }
+    const bool first = w.fresh.exchange(false);
+    w.value = value;
+    w.low = first ? value : juce::jmin(w.low.load(), value);
+    w.high = first ? value : juce::jmax(w.high.load(), value);
+    if (i == count)
+        s.numWatches.store(count + 1, std::memory_order_release);
+}
+
+std::vector<LuaEngine::Watched> LuaEngine::getWatched(int pad)
+{
+    std::vector<Watched> list;
+    if (pad < 0 || pad >= kNumPads)
+        return list;
+    auto& s = slots[(size_t) pad];
+    for (int i = 0; i < s.numWatches.load(std::memory_order_acquire); ++i)
+    {
+        auto& w = s.watches[(size_t) i];
+        list.push_back({ juce::String::fromUTF8(w.name), w.value, w.low, w.high });
+        w.fresh = true; // the range is since the last look
+    }
+    return list;
 }
 
 #if FORGE64_SCRIPTING
@@ -173,6 +212,16 @@ int lf_round(lua_State* Ls)
     const double x = lua_tonumber(Ls, 1);
     lua_pushnumber(Ls, std::round(x));
     return 1;
+}
+
+int lf_watch(lua_State* Ls)
+{
+    auto* e = (LuaEngine*) lua_touserdata(Ls, lua_upvalueindex(1));
+    auto* ctx = e->activeCtxGet();
+    // Only real strings: turning another value into one would allocate memory
+    if (ctx != nullptr && lua_type(Ls, 1) == LUA_TSTRING)
+        e->watch(ctx->pad, lua_tostring(Ls, 1), lua_isboolean(Ls, 2) ? (float) lua_toboolean(Ls, 2) : (float) lua_tonumber(Ls, 2));
+    return 0;
 }
 
 int lf_param(lua_State* Ls)
@@ -395,6 +444,9 @@ lua_State* createSandbox(LuaEngine* engine, const char* code, size_t len, juce::
     lua_pushcclosure(L, lf_outR, 1); lua_setglobal(L, "outR");
     lua_pushlightuserdata(L, engine);
     lua_pushcclosure(L, lf_param, 1); lua_setglobal(L, "param");
+    lua_pushlightuserdata(L, engine);
+    lua_pushcclosure(L, lf_watch, 1); lua_setglobal(L, "watch");
+    LuaLibrary::install(L, engine);
 
     // Create the per-block variables and some stack now rather than during the first note
     for (const char* name : { "n", "sr", "vel", "age", "note" })
@@ -450,6 +502,9 @@ void LuaEngine::setScript(int pad, const juce::String& code, bool enable)
         std::swap(s.L, next);
         s.enabled = s.L != nullptr;
         s.error = err;
+        s.numWatches = 0;
+        for (auto& w : s.watches)
+            std::fill(std::begin(w.name), std::end(w.name), '\0');
         s.noiseSeed = 123456789u + (uint32_t) pad * 7919u;
     }
     closeSandbox(next);
@@ -474,6 +529,7 @@ void LuaEngine::process(int pad, float* L, float* R, int n, double sr,
     ctx.trig = trig;
     ctx.note = note;
     ctx.params = &p;
+    ctx.pad = pad;
     ctx.noiseSeed = &s.noiseSeed;
     activeCtx = &ctx;
 

@@ -21,7 +21,7 @@ public:
     std::function<void()> onSavePreset;
 
 private:
-    class EditorContent : public juce::Component
+    class EditorContent : public juce::Component, private juce::Timer
     {
     public:
         EditorContent(Forge64Processor& proc, int pad, LuaScriptEditorWindow& owner);
@@ -37,6 +37,10 @@ private:
         void clearScript();
         void exportScript();
         void importScript();
+        void showExamples();
+        /** Selects the line that an error message such as "f64pad:12: ..." is about */
+        void selectErrorLine(const juce::String& error);
+        void timerCallback() override;
 
     private:
         Forge64Processor& proc;
@@ -52,6 +56,11 @@ private:
         std::unique_ptr<juce::TextButton> exportBtn;
         std::unique_ptr<juce::TextButton> importBtn;
         std::unique_ptr<juce::TextButton> aiPromptBtn;
+        std::unique_ptr<juce::TextButton> examplesBtn;
+        juce::String consoleText; // without the watched values
+        bool wasRunning = false;
+        void showInConsole(const juce::String& text);
+        static juce::String readableError(const juce::String& error);
 
         std::unique_ptr<juce::TextEditor> codeEditor;
         std::unique_ptr<juce::TextEditor> consoleOutput;

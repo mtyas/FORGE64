@@ -7,6 +7,7 @@
 #include "../UI/SequencerDrawer.h"
 #include "../UI/ModPanel.h"
 #include "../Engine/Saturation.h"
+#include <complex>
 #include <iostream>
 
 static int testDspAndMidiFixes()
@@ -461,12 +462,13 @@ static int testBankPresetsAndLocks()
 #include "layer_regressions.h"
 #include "kit_regressions.h"
 #include "bend_regressions.h"
+#include "script_regressions.h"
 
 int main(int argc, char* argv[])
 {
     juce::ScopedJuceInitialiser_GUI guiInit;
     if (argc > 1 && juce::String(argv[1]) == "--dsp-midi-regression")
-        return testDspAndMidiFixes() + testSequencerAndPerformanceFeatures() + testConditionsAndCapture() + testSamplerSourceSelection() + testSampleLayersAndSlices() + testKitImport() + testChromaticBend();
+        return testDspAndMidiFixes() + testSequencerAndPerformanceFeatures() + testConditionsAndCapture() + testSamplerSourceSelection() + testSampleLayersAndSlices() + testKitImport() + testChromaticBend() + testScriptLibrary();
     if (argc > 1 && juce::String(argv[1]) == "--bank-lock-regression")
         return testBankPresetsAndLocks();
 
