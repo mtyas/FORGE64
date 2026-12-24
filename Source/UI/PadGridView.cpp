@@ -271,7 +271,7 @@ public:
     bool isInterestedInFileDrag(const juce::StringArray& files) override
     {
         for (const auto& f : files)
-            if (PadGrid::canLoad(juce::File(f)))
+            if (PadGrid::canLoad(juce::File(f)) || isKitFile(juce::File(f)))
                 return true;
         return false;
     }
@@ -281,6 +281,11 @@ public:
         juce::Array<juce::File> list;
         for (const auto& f : files)
             list.add(juce::File(f));
+        if (list.size() == 1 && isKitFile(list[0]))
+        {
+            owner.confirmKit(pad, list[0]);
+            return;
+        }
         if (owner.proc().grid().loadSamples(pad, list))
             owner.proc().triggerAudition(pad);
         owner.refreshPads();
@@ -321,6 +326,8 @@ private:
         const int layers = grid.getNumLayers(pad);
         menu.addItem(1, "Load Sample... (several make layers)");
         menu.addItem(6, "Add Layers...", layers > 0);
+        menu.addItem(8, "Import Kit (SFZ, DecentSampler)...");
+        menu.addItem(9, "Import Kit from a Folder of Samples...");
         juce::PopupMenu modes;
         const int mode = grid.runtime(pad).layerMode.load();
         modes.addItem(30, "Velocity (first file = softest)", true, mode == LAYER_VELOCITY);
@@ -376,6 +383,8 @@ private:
                 cell.owner.confirmPastePad(cell.pad);
             else if (result == 1 || result == 6)
                 cell.owner.chooseSampleFor(cell.pad, result == 6);
+            else if (result == 8 || result == 9)
+                cell.owner.chooseKit(cell.pad, result == 9);
             else if (result == 7)
                 cell.owner.confirmSlice(cell.pad);
             else if (result >= 30 && result <= 32)
@@ -507,6 +516,56 @@ void PadGridView::chooseSampleFor(int pad, bool addLayers)
         else           safe->processor.grid().loadSamples(pad, files);
         safe->refreshPads();
     });
+}
+
+void PadGridView::chooseKit(int pad, bool folder)
+{
+    chooser = std::make_unique<juce::FileChooser>(folder ? "Folder with drum samples" : "Import kit", juce::File(),
+                                                  folder ? "" : "*.sfz;*.dspreset", this);
+    juce::Component::SafePointer<PadGridView> safe(this);
+    chooser->launchAsync(juce::FileBrowserComponent::openMode
+                             | (folder ? juce::FileBrowserComponent::canSelectDirectories : juce::FileBrowserComponent::canSelectFiles),
+                         [safe, pad](const juce::FileChooser& fc)
+    {
+        if (safe != nullptr && fc.getResult() != juce::File())
+            safe->confirmKit(pad, fc.getResult());
+    });
+}
+
+void PadGridView::confirmKit(int pad, const juce::File& file)
+{
+    auto kit = std::make_shared<Kit>(loadKit(file));
+    if (kit->sounds.empty())
+    {
+        juce::AlertWindow::showMessageBoxAsync(juce::MessageBoxIconType::InfoIcon, "Import kit",
+            file.getFileName() + " can't be imported. " + kit->error, "OK", this);
+        return;
+    }
+    const auto count = [](const juce::Array<int>& pads) { return pads.size() - std::count(pads.begin(), pads.end(), -1); };
+    const int inOrder = (int) count(processor.grid().padsForKit(*kit, pad, false));
+    const int byKey   = (int) count(processor.grid().padsForKit(*kit, pad, true));
+    auto text = kit->name + " has " + juce::String((int) kit->sounds.size()) + (kit->sounds.size() == 1 ? " sound" : " sounds");
+    if (kit->missing > 0)
+        text << " (" << kit->missing << " sample files are missing)";
+    text << ". The import replaces the sounds on the pads it uses.\n\nIn order: " << (inOrder == 1 ? "PAD " + juce::String(pad + 1)
+        : "PAD " + juce::String(pad + 1) + " to PAD " + juce::String(pad + inOrder)) + ".";
+    if (byKey > 0)
+        text << "\nBy MIDI key: " << byKey << (byKey == 1 ? " sound goes" : " sounds go") << " to the pads that play the keys of the kit.";
+
+    juce::Component::SafePointer<PadGridView> safe(this);
+    const auto import = [safe, pad, kit](bool keys)
+    {
+        if (safe == nullptr)
+            return;
+        safe->processor.grid().importKit(*kit, pad, keys);
+        safe->refreshPads();
+    };
+    if (byKey > 0)
+        juce::AlertWindow::showYesNoCancelBox(juce::MessageBoxIconType::QuestionIcon, "Import kit?", text, "In Order", "By MIDI Key", "Cancel", this,
+            juce::ModalCallbackFunction::create([import](int r) { if (r != 0) import(r == 2); }));
+    else
+        juce::AlertWindow::showOkCancelBox(juce::MessageBoxIconType::QuestionIcon, "Import kit?", text, "Import", "Cancel", this,
+            juce::ModalCallbackFunction::create([import](int r) { if (r == 1) import(false); }));
 }
 
 void PadGridView::confirmSlice(int pad)

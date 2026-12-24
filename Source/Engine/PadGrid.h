@@ -2,6 +2,7 @@
 #include <JuceHeader.h>
 #include "PadDefs.h"
 #include "SampleManager.h"
+#include "KitImport.h"
 #include <atomic>
 #include <vector>
 
@@ -137,6 +138,11 @@ public:
     // Cuts the pad's sample at its hits and spreads the slices over this pad and the next ones.
     int  countSlices(int pad) const;
     int  sliceAcrossPads(int pad);                      // returns the number of pads used
+
+    // Puts a kit from another sampler on the pads: in order from `pad` on, or each sound on the pad that plays its MIDI key.
+    // Returns the pads used.
+    juce::Array<int> padsForKit(const Kit& kit, int pad, bool byKey) const; // one per sound, -1 = no room
+    int  importKit(const Kit& kit, int pad, bool byKey);
 
     void copyPad(int from, int to);                     // message thread
     void clearPad(int pad);                             // message thread

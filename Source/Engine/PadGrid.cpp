@@ -364,6 +364,85 @@ int PadGrid::sliceAcrossPads(int pad)
     return (int) starts.size();
 }
 
+juce::Array<int> PadGrid::padsForKit(const Kit& kit, int pad, bool byKey) const
+{
+    const auto value = [this](int p, const char* base)
+    {
+        auto* v = apvts == nullptr ? nullptr : apvts->getRawParameterValue(padParamId(p, base));
+        return v == nullptr ? 0 : juce::roundToInt(v->load());
+    };
+    juce::Array<int> pads;
+    for (int i = 0; i < (int) kit.sounds.size(); ++i)
+    {
+        int found = -1;
+        if (! byKey)
+            found = pad + i < kNumPads ? pad + i : -1;
+        else if (const int note = kit.sounds[(size_t) i].note; note >= 0)
+            for (int p = 0; p < kNumPads && found < 0; ++p)
+                if (value(p, "pmode") == 0 && value(p, "mnote") == note && ! pads.contains(p))
+                    found = p;
+        pads.add(found);
+    }
+    return pads;
+}
+
+int PadGrid::importKit(const Kit& kit, int pad, bool byKey)
+{
+    const auto pads = padsForKit(kit, pad, byKey);
+
+    // Choke groups that no other pad uses
+    bool taken[kNumChokes + 1] = {};
+    if (apvts != nullptr)
+        for (int p = 0; p < kNumPads; ++p)
+            if (! pads.contains(p))
+                taken[juce::jlimit(0, kNumChokes, juce::roundToInt(apvts->getRawParameterValue(padParamId(p, "chok"))->load()))] = true;
+    std::map<int, int> chokes;
+    const auto chokeFor = [&](int group)
+    {
+        if (group == 0)
+            return 0;
+        if (chokes.count(group) == 0)
+        {
+            int c = 1;
+            while (c < kNumChokes && taken[c])
+                ++c;
+            taken[c] = true;
+            chokes[group] = c;
+        }
+        return chokes[group];
+    };
+
+    float loudest = -200.f;
+    for (const auto& s : kit.sounds)
+        loudest = juce::jmax(loudest, s.gainDb);
+
+    int used = 0;
+    for (int i = 0; i < pads.size(); ++i)
+    {
+        const int p = pads[i];
+        const auto& s = kit.sounds[(size_t) i];
+        // More loudness steps than a pad has layers: thinned out, softest and loudest stay
+        juce::Array<juce::File> files;
+        const int n = juce::jmin(kMaxLayers, s.files.size());
+        for (int k = 0; k < n; ++k)
+            files.add(s.files[n < 2 ? 0 : k * (s.files.size() - 1) / (n - 1)]);
+        if (p < 0 || ! loadSamples(p, files))
+            continue;
+        auto st = tree.getChild(p);
+        st.setProperty("name", s.name, nullptr);
+        st.setProperty("layerMode", s.layerMode, nullptr);
+        setPadParam(p, "tune", s.semitones);
+        setPadParam(p, "pan",  s.pan);
+        setPadParam(p, "lvl",  0.55f * juce::Decibels::decibelsToGain(s.gainDb - loudest)); // 0.55 is a new pad's level
+        setPadParam(p, "chok", (float) chokeFor(s.choke));
+        setPadParam(p, "satk", 0.001f);
+        setPadParam(p, "ssus", 1.f);
+        setPadParam(p, "vcft", 0.f);
+        ++used;
+    }
+    return used;
+}
+
 void PadGrid::setSampleFile(int pad, const juce::File& f)
 {
     if (pad < 0 || pad >= kNumPads)
