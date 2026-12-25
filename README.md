@@ -20,7 +20,7 @@
 
 ## 🥁 Sonic Punch & Overview
 
-### New since v0.95
+### New in v0.96
 
 - **New interface.** Every page fits without scrolling and scales with the window. Values have real units and can be typed; filter, EQ, compressor, LFO and envelope curves can be dragged; every control has help.
 - **Limiter controls**, renamable macros, and a working **Bus Compressor** aux effect.
