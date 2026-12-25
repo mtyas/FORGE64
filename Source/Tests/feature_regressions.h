@@ -2,6 +2,7 @@
 #include "../UI/PerformancePage.h"
 #include "../UI/MixerFXPage.h"
 #include "../UI/SequencerPage.h"
+#include "UndoTest.h"
 #include <algorithm>
 
 static int testSequencerAndPerformanceFeatures()
@@ -461,6 +462,7 @@ static int testSequencerAndPerformanceFeatures()
         stream.setPosition(0); stream.truncate();
         juce::PNGImageFormat().writeImageToStream(image,stream);
     }
+    check(testUndoStraightAfterChange<f64::Forge64Processor>() == 0, "undo takes back the change just made");
     std::cout << "Sequencer / performance feature tests: " << failures << " failures." << std::endl;
     return failures ? 1 : 0;
 }

@@ -390,7 +390,7 @@ Forge64Editor::Forge64Editor(Forge64Processor& p)
     undoBtn->setTooltip("Undo last edit (Ctrl+Z)");
     undoBtn->onClick = [this]
     {
-        processor.getUndoManager().undo();
+        processor.undoLastChange();
         if (seqPage) seqPage->refreshFromSequencer();
         if (sequencerDrawer) sequencerDrawer->updateTrackInfo();
         if (grid) grid->repaint();
@@ -639,7 +639,7 @@ bool Forge64Editor::keyPressed(const juce::KeyPress& key)
             if (key.getModifiers().isShiftDown())
                 processor.getUndoManager().redo();
             else
-                processor.getUndoManager().undo();
+                processor.undoLastChange();
             if (seqPage) seqPage->refreshFromSequencer();
             if (sequencerDrawer) sequencerDrawer->updateTrackInfo();
             if (grid) grid->repaint();

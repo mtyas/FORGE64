@@ -67,6 +67,8 @@ public:
     void deserializeXYLoops(const juce::ValueTree& tree);
     StepSequencer& getSequencer() { return sequencer; }
     juce::UndoManager& getUndoManager() { return undoManager; }
+    /** Takes back the last change. Changes made with the controls are only recorded a moment later, so record them first */
+    bool undoLastChange() { apvts.copyState(); return undoManager.undo(); }
 
     int lastUIWidth = 1200;
     int lastUIHeight = 800;
