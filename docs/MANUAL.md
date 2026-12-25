@@ -32,13 +32,12 @@ Support the project: [![Ko-fi](https://img.shields.io/badge/Ko--fi-Support%20My%
 7. [Live Performance & Macro Dashboard](#7-live-performance--macro-dashboard)
    - [Dual Interactive XY Expression Pads](#dual-interactive-xy-expression-pads)
    - [8 Global Performance Macros](#8-global-performance-macros)
-   - [16-Pad Roll & Stutter Repeat Matrix](#16-pad-roll--stutter-repeat-matrix)
 8. [53-Source Modulation Matrix & Live Visualizers](#8-53-source-modulation-matrix--live-visualizers)
    - [Live Waveform & Activity Monitoring](#live-waveform--activity-monitoring)
-   - [LFOs, Lorenz Chaos, DAHDSR Envelopes, Mod Sequencers & MIDI](#modulation-sources)
+   - [LFOs, Lorenz Chaos, DAHDSR Envelopes, Mod Sequencers & MIDI](#8-53-source-modulation-matrix--live-visualizers)
    - [Drag-and-Drop Modulation Routing & Modulation Rings](#drag-and-drop-modulation-routing)
 9. [Embedded Lua 5.4 DSP Script Editor & AI Prompt Generator](#9-embedded-lua-54-dsp-script-editor--ai-prompt-generator)
-   - [Real-Time Audio Thread Safety (The Zero-Allocation Rule)](#real-time-audio-thread-safety)
+   - [Real-Time Audio Thread Safety (The Zero-Allocation Rule)](#real-time-audio-thread-safety-the-zero-allocation-rule)
    - [Lua DSP API Specification](#lua-dsp-api-specification)
    - [Using the Built-in AI Agent Prompt Generator](#using-the-built-in-ai-agent-prompt-generator)
 10. [Preset Hierarchy & File Management (.kit, .bnk, .pad, .f64snd)](#10-preset-hierarchy--file-management)
@@ -85,7 +84,7 @@ The top header bar provides instant access to global navigation and session util
   - `PAD EDIT`: Focused deep-dive editor for sound design on the selected pad.
   - `MIX & FX`: Studio mixing console with 4 Aux Return racks and Master Bus processing.
   - `SEQUENCER`: 8-track polyrhythmic step sequencer with 10 lock modes and song arranger.
-  - `PERFORM`: Dual XY expression pads, macro controls, and roll/stutter buttons.
+  - `PERFORM`: Two XY pads that can record and loop a movement, and the eight macros.
 - **Undo / Redo Icons (`↺` / `↻`)**: Comprehensive undo history stack for all parameter adjustments (`Ctrl+Z` / `Ctrl+Y`).
 - **MIDI Learn Button (`LEARN`)**: Click to arm. Touch any on-screen knob or slider, then move your hardware MIDI controller to pair instantly.
 - **Preset Buttons (`KIT`, `BANK`, `PAD`)**: Three-tier preset saving and loading (.kit, .bnk, .pad).

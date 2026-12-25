@@ -13,7 +13,7 @@
 > ### ⚡ Quick Action & Links
 > - [📥 **Download Pre-Built Binaries (Windows / macOS / Linux)**](https://github.com/mtyas/FORGE64/releases/latest)
 > - [💻 **Live Lua 5.4 DSP Scripting & AI Prompting**](#-marquee-breakthrough-live-lua-54-dsp-scripting--ai-prompt-generator)
-> - [🎛️ **Studio Ecosystem Routing (Pairs Well With)**](#-pairs-well-with-studio-ecosystem-synergy)
+> - [🎛️ **Studio Ecosystem Routing (Pairs Well With)**](#️-pairs-well-with-studio-ecosystem-synergy)
 > - [🥁 **64-Pad Drum Matrix Breakdown**](#64-default-curated-pads-map)
 
 ---
