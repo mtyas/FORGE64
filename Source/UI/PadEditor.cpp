@@ -1,20 +1,12 @@
 #include "PadEditor.h"
 #include "UICommon.h"
+#include "HelpText.h"
+#include "PadShapeView.h"
+#include "../Engine/ValueText.h"
 #include "../PluginProcessor.h"
 #include "../Scripting/AIPromptHelper.h"
 
 namespace f64 {
-
-static const int kPadColours[8] = {
-    (int) 0xFFFF6B00, // Molten Flame Orange
-    (int) 0xFFFFAA00, // Forge Gold
-    (int) 0xFFD62828, // Crimson Ember
-    (int) 0xFFFFD166, // Incandescent Yellow
-    (int) 0xFFC75D2C, // Scorched Copper
-    (int) 0xFF3898EC, // Tempered Blued Steel
-    (int) 0xFF8F5B34, // Raw Iron Rust
-    (int) 0xFF584D47  // Smoked Anvil Charcoal
-};
 
 // ---------------------------------------------------------------------------
 class PadEditor::Content : public juce::Component
@@ -25,21 +17,15 @@ public:
     void resized() override;
     void paint(juce::Graphics& g) override
     {
-        g.fillAll(ui::bg());
-
-        auto drawCard = [&](int y, int h)
+        for (const auto& card : owner.cards)
+            ui::drawForgedPlate(g, card.toFloat(), 6.f);
+        if (owner.shownIfx <= 0 && ! owner.ifxKnobs.empty())
         {
-            auto box = juce::Rectangle<float>(6.f, (float) y, (float) getWidth() - 12.f, (float) h);
-            ui::drawForgedPlate(g, box, 6.f, false);
-        };
-
-        const int topOffset = owner.isPLockMode() ? 40 : 0;
-
-        drawCard(40 + topOffset, 222);  // Card 1: Module Sound Engine + Presets + Knobs
-        drawCard(270 + topOffset, 186); // Card 2: Unified Processing Strip (VCF + EQ + Compressor)
-        drawCard(464 + topOffset, 96);  // Card 3: Aux Sends & Dedicated Multi-FX Insert
-        drawCard(568 + topOffset, 62);  // Card 4: Routing & MIDI
-        drawCard(638 + topOffset, 186); // Card 5: Pad Local Modulations
+            g.setColour(ui::dim());
+            g.setFont(uiFont(12.f));
+            g.drawText("Choose an effect to add it to this pad", owner.ifxKnobs.front()->getBounds().getUnion(owner.ifxKnobs.back()->getBounds()),
+                       juce::Justification::centred);
+        }
     }
 
 private:
@@ -67,23 +53,23 @@ PadEditor::PadEditor(Forge64Processor& p, ModRingKnob::Services& s, int globalPa
         void paint(juce::Graphics& g) override
         {
             auto r = getLocalBounds().toFloat();
-            g.setColour(juce::Colour(0xFF1E1715));
+            g.setColour(juce::Colour(0xFF1A1716));
             g.fillRoundedRectangle(r, 4.f);
-            g.setColour(juce::Colour(0xFFFF9A3C).withAlpha(0.18f));
+            g.setColour(juce::Colour(0xFFD58B55).withAlpha(0.18f));
             g.fillRoundedRectangle(r.reduced(1.f), 3.f);
-            g.setColour(juce::Colour(0xFFFF9A3C).withAlpha(0.65f));
+            g.setColour(juce::Colour(0xFFD58B55).withAlpha(0.65f));
             g.drawRoundedRectangle(r.reduced(0.5f), 4.f, 1.2f);
         }
     };
 
     pLockBanner = std::make_unique<PLockBarComponent>();
-    pLockBannerTitle = ui::makeLabel("P-LOCK EDIT MODE", 12.f, juce::Colour(0xFFFFD166)).release();
+    pLockBannerTitle = ui::makeLabel("P-LOCK EDIT MODE", 12.f, juce::Colour(0xFFEBCFA6)).release();
     pLockBannerTitle->setFont(uiFont(12.f, true));
     pLockBanner->addAndMakeVisible(pLockBannerTitle);
 
     pLockSaveBtn = new juce::TextButton("SAVE TO STEP");
     ui::styleButton(*pLockSaveBtn);
-    pLockSaveBtn->setColour(juce::TextButton::buttonColourId, juce::Colour(0xFF7A3E00));
+    pLockSaveBtn->setColour(juce::TextButton::buttonColourId, juce::Colour(0xFF4F382B));
     pLockSaveBtn->onClick = [this] { saveCurrentParamsAsPLock(false); };
     pLockBanner->addAndMakeVisible(pLockSaveBtn);
 
@@ -144,18 +130,14 @@ PadEditor::PadEditor(Forge64Processor& p, ModRingKnob::Services& s, int globalPa
 
     previewToggleBtn = new juce::TextButton(auditionOnTouchEnabled ? "PREVIEW: ON" : "PREVIEW: OFF");
     ui::styleButton(*previewToggleBtn);
-    previewToggleBtn->setTooltip("Toggle automatic sound preview when moving parameter knobs");
-    previewToggleBtn->setColour(juce::TextButton::buttonColourId,
-                                auditionOnTouchEnabled ? ui::accent() : ui::panelHi());
+    previewToggleBtn->setTooltip("Play the pad whenever you turn one of its knobs");
     previewToggleBtn->setToggleState(auditionOnTouchEnabled, juce::dontSendNotification);
     previewToggleBtn->onClick = [this]
     {
         auditionOnTouchEnabled = ! auditionOnTouchEnabled;
         previewToggleBtn->setToggleState(auditionOnTouchEnabled, juce::dontSendNotification);
         previewToggleBtn->setButtonText(auditionOnTouchEnabled ? "PREVIEW: ON" : "PREVIEW: OFF");
-        previewToggleBtn->setColour(juce::TextButton::buttonColourId,
-                                    auditionOnTouchEnabled ? ui::accent() : ui::panelHi());
-    };
+        };
     content->addAndMakeVisible(previewToggleBtn);
 
     nameEdit = new juce::Label();
@@ -169,27 +151,37 @@ PadEditor::PadEditor(Forge64Processor& p, ModRingKnob::Services& s, int globalPa
     nameEdit->onTextChange = [this]
     {
         proc.grid().padState(pad).setProperty("name", nameEdit->getText(), nullptr);
+        colourBtn->setColour(juce::TextButton::buttonColourId,
+                             padDisplayColour((int) proc.grid().padState(pad).getProperty("colour", kAutoPadColours[0]), nameEdit->getText()));
     };
     content->addAndMakeVisible(nameEdit);
 
     colourBtn = new juce::TextButton();
     colourBtn->setTooltip("Pad colour");
-    colourBtn->setColour(juce::TextButton::buttonColourId,
-                         juce::Colour((juce::uint32) (int) st.getProperty("colour", (int) 0xFF3A6EA5)));
-    colourBtn->onClick = [this]
+    const auto showColour = [this]
+    {
+        const auto s = proc.grid().padState(pad);
+        colourBtn->setColour(juce::TextButton::buttonColourId,
+                             padDisplayColour((int) s.getProperty("colour", kAutoPadColours[0]), s.getProperty("name", "").toString()));
+    };
+    showColour();
+    colourBtn->onClick = [this, showColour]
     {
         juce::PopupMenu menu;
+        const int now = (int) proc.grid().padState(pad).getProperty("colour", kAutoPadColours[0]);
+        const int automatic = kAutoPadColours[pad / kPadsPerBank];
+        menu.addItem(9, "Automatic (by kind of sound)", true, now == automatic);
         for (int i = 0; i < 8; ++i)
-            menu.addItem(10 + i, "Colour " + juce::String(i + 1));
+            menu.addColouredItem(10 + i, kPadColourNames[i], padDisplayColour(kPadColours[i], {}), true, now == kPadColours[i]);
         juce::Component::SafePointer<PadEditor> safe(this);
+        menu.setLookAndFeel(&getLookAndFeel());
         menu.showMenuAsync(juce::PopupMenu::Options().withTargetComponent(colourBtn),
-                           [safe](int result)
+                           [safe, showColour, automatic](int result)
         {
-            if (safe == nullptr || result < 10 || result >= 18)
+            if (safe == nullptr || result < 9 || result >= 18)
                 return;
-            const int c = kPadColours[result - 10];
-            safe->proc.grid().padState(safe->pad).setProperty("colour", c, nullptr);
-            safe->colourBtn->setColour(juce::TextButton::buttonColourId, juce::Colour((juce::uint32) c));
+            safe->proc.grid().padState(safe->pad).setProperty("colour", result == 9 ? automatic : kPadColours[result - 10], nullptr);
+            showColour();
         });
     };
     content->addAndMakeVisible(colourBtn);
@@ -247,12 +239,12 @@ PadEditor::PadEditor(Forge64Processor& p, ModRingKnob::Services& s, int globalPa
 
     aiPromptBtn = new juce::TextButton("AI PROMPT");
     ui::styleButton(*aiPromptBtn);
-    aiPromptBtn->setColour(juce::TextButton::buttonColourId, juce::Colour(0xFF6E3600));
+    aiPromptBtn->setColour(juce::TextButton::buttonColourId, juce::Colour(0xFF4F382B));
     aiPromptBtn->setTooltip("Copy master prompt for coding agents (ChatGPT, Claude, Antigravity) to create custom Lua drum modules");
     aiPromptBtn->onClick = [this] { AIPromptHelper::showAIPromptDialog(this); };
     content->addAndMakeVisible(aiPromptBtn);
 
-    scriptStatusBadge = ui::makeLabel("LUA: ACTIVE", 10.f, juce::Colour(0xFF70E000)).release();
+    scriptStatusBadge = ui::makeLabel("Script OK", 10.f, juce::Colour(0xFF8FAE7A)).release();
     content->addAndMakeVisible(scriptStatusBadge);
 
     fileBtn = new juce::TextButton("Load Sample");
@@ -264,7 +256,7 @@ PadEditor::PadEditor(Forge64Processor& p, ModRingKnob::Services& s, int globalPa
     content->addAndMakeVisible(sampleLabel);
 
     // ---- Card 1 Knobs ---------------------------------------------------
-    moduleCaption = makeCaption("MODULE SYNTHESIS ENGINE (LUA DSP)");
+    moduleCaption = makeCaption("SOUND");
 
     // Row 1: Core Sound Controls
     tuneKnob = makeKnob("tune", "PITCH");
@@ -293,12 +285,17 @@ PadEditor::PadEditor(Forge64Processor& p, ModRingKnob::Services& s, int globalPa
 
     waveformDisplay = new WaveformDisplay(proc.grid(), pad);
     content->addAndMakeVisible(waveformDisplay);
+    shapeView = new PadShapeView(proc.grid(), pad, [this] { return colourBtn->findColour(juce::TextButton::buttonColourId); });
+    shapeView->onPlay = [this](float velocity) { proc.triggerAudition(pad, velocity); };
+    content->addAndMakeVisible(shapeView);
 
     // ---- Card 2: Unified Processing Strip (VCF + EQ + Compressor) -------
-    makeCaption("DYNAMICS & TONE PROCESSING: RESONANT VCF // 3-BAND PARAMETRIC EQ // COMPRESSOR");
+    makeCaption("FILTER");
+    makeCaption("EQ");
+    makeCaption("COMPRESSOR");
 
     // VCF Filter (Left Column)
-    vcfTypeCombo = makeCombo("vcft", { "Off (Bypass)", "Lowpass 12dB", "Highpass 12dB", "Bandpass 12dB", "Notch 12dB" });
+    vcfTypeCombo = makeCombo("vcft", filterTypeNames());
     vcfTypeCombo->setTooltip("Resonant multi-mode filter positioned before EQ and compression");
     vcfTypeCombo->onChange = [this]
     {
@@ -353,13 +350,9 @@ PadEditor::PadEditor(Forge64Processor& p, ModRingKnob::Services& s, int globalPa
                  makeKnob("cmg",  "MAKEUP") };
 
     // ---- Card 3: Aux Sends & Insert FX ----------------------------------
-    makeCaption("AUX SENDS & DEDICATED MULTI-FX INSERT");
-    ifxCombo = makeCombo("ifx", { "Off", "Flanger", "Chorus", "Crusher", "Phaser",
-                                  "Overdrive", "Fuzz", "Tape Echo", "Plate Reverb",
-                                  "Pitch Shift", "Formant", "Ring Mod",
-                                  "Hall Reverb", "Chamber Reverb", "Spring Reverb", "Gated Reverb",
-                                  "Ping-Pong Delay", "Dub Delay", "Tube Saturator", "Wavefolder",
-                                  "Freq Shifter", "Stereo Detuner" });
+    makeCaption("INSERT EFFECT");
+    makeCaption("SENDS TO THE AUX EFFECTS");
+    ifxCombo = makeCombo("ifx", insertFxNames());
     ifxCombo->setTooltip("Dedicated pad insert multi-effect");
     ifx1Knob = makeKnob("ifx1", "RATE");
     ifx2Knob = makeKnob("ifx2", "DEPTH");
@@ -378,15 +371,16 @@ PadEditor::PadEditor(Forge64Processor& p, ModRingKnob::Services& s, int globalPa
         if (inPLockMode && ! isSyncingPLockUI)
             saveCurrentParamsAsPLock(true);
     };
+    updateIfxLabels(juce::jmax(0, ifxCombo->getSelectedItemIndex()));
 
-    sendKnobs = { makeKnob("snda", "SEND A"), makeKnob("sndb", "SEND B"),
-                  makeKnob("sndc", "SEND C"), makeKnob("sndd", "SEND D") };
+    sendKnobs = { makeKnob("snda", "AUX 1"), makeKnob("sndb", "AUX 2"),
+                  makeKnob("sndc", "AUX 3"), makeKnob("sndd", "AUX 4") };
 
     // ---- Card 4: Routing & MIDI -----------------------------------------
-    makeCaption("ROUTING & MIDI");
-    for (const char* t : { "CHOKE", "OUT BUS", "MODE", "MIDI CH", "NOTE" })
+    for (const char* text : { "CHOKE GROUP", "OUTPUT", "PLAYS AS", "MIDI CHANNEL", "MIDI NOTE" })
     {
-        auto l = ui::makeLabel(t, 9.f, ui::dim());
+        auto l = ui::makeLabel(text, 10.f, ui::dim());
+        l->setBorderSize({});
         routeLabels.push_back(l.get());
         content->addAndMakeVisible(l.release());
     }
@@ -411,12 +405,6 @@ PadEditor::PadEditor(Forge64Processor& p, ModRingKnob::Services& s, int globalPa
     for (int i = 0; i < 128; ++i)
         noteItems.add(juce::MidiMessage::getMidiNoteName(i, true, true, 3));
     noteCombo = makeCombo("mnote", noteItems);
-
-    // ---- Card 5: Local Modulations --------------------------------------
-    makeCaption("PAD MODULATIONS");
-    connList = new ConnectionList(proc.mods(), proc.getKit().getChildWithName("MODMAT"),
-                                  "p" + juce::String(pad) + "_");
-    content->addAndMakeVisible(connList);
 
     // Initial setup - sync module quietly without overwriting pad parameters!
     syncModuleSelectionQuiet();
@@ -453,18 +441,19 @@ void PadEditor::setAPVTSParam(const char* base, float v)
 
 void PadEditor::timerCallback()
 {
+    updateFaint();
     const auto err = proc.lua().errorFor(pad);
     if (scriptStatusBadge != nullptr)
     {
         if (err.isEmpty())
         {
-            scriptStatusBadge->setText("LUA: COMPILED OK", juce::dontSendNotification);
-            scriptStatusBadge->setColour(juce::Label::textColourId, juce::Colour(0xFF70E000));
+            scriptStatusBadge->setText("Script OK", juce::dontSendNotification);
+            scriptStatusBadge->setColour(juce::Label::textColourId, juce::Colour(0xFF8FAE7A));
         }
         else
         {
-            scriptStatusBadge->setText("LUA ERR: " + err, juce::dontSendNotification);
-            scriptStatusBadge->setColour(juce::Label::textColourId, juce::Colour(0xFFFF5252));
+            scriptStatusBadge->setText("Script error: " + err, juce::dontSendNotification);
+            scriptStatusBadge->setColour(juce::Label::textColourId, juce::Colour(0xFFC25A50));
         }
     }
 }
@@ -1108,8 +1097,8 @@ void PadEditor::loadCategorySound(int soundIndex)
     if (scriptStatusBadge != nullptr)
     {
         const auto err = proc.lua().errorFor(pad);
-        scriptStatusBadge->setText(err.isEmpty() ? "LUA: COMPILED OK" : "LUA ERR: " + err, juce::dontSendNotification);
-        scriptStatusBadge->setColour(juce::Label::textColourId, err.isEmpty() ? juce::Colour(0xFF70E000) : juce::Colour(0xFFFF5252));
+        scriptStatusBadge->setText(err.isEmpty() ? "Script OK" : "Script error: " + err, juce::dontSendNotification);
+        scriptStatusBadge->setColour(juce::Label::textColourId, err.isEmpty() ? juce::Colour(0xFF8FAE7A) : juce::Colour(0xFFC25A50));
     }
 
     if (scriptWindow != nullptr)
@@ -1342,7 +1331,7 @@ void PadEditor::saveCurrentSoundPreset(const juce::String& name, const juce::Str
     if (scriptStatusBadge != nullptr)
     {
         scriptStatusBadge->setText("SAVED AS PRESET", juce::dontSendNotification);
-        scriptStatusBadge->setColour(juce::Label::textColourId, juce::Colour(0xFF70E000));
+        scriptStatusBadge->setColour(juce::Label::textColourId, juce::Colour(0xFF8FAE7A));
     }
 }
 
@@ -1381,8 +1370,8 @@ void PadEditor::openScriptEditorWindow()
         if (scriptStatusBadge != nullptr)
         {
             const auto err = proc.lua().errorFor(pad);
-            scriptStatusBadge->setText(err.isEmpty() ? "LUA: COMPILED OK" : "LUA ERR: " + err, juce::dontSendNotification);
-            scriptStatusBadge->setColour(juce::Label::textColourId, err.isEmpty() ? juce::Colour(0xFF70E000) : juce::Colour(0xFFFF5252));
+            scriptStatusBadge->setText(err.isEmpty() ? "Script OK" : "Script error: " + err, juce::dontSendNotification);
+            scriptStatusBadge->setColour(juce::Label::textColourId, err.isEmpty() ? juce::Colour(0xFF8FAE7A) : juce::Colour(0xFFC25A50));
         }
     };
     scriptWindow->onSavePreset = [this]
@@ -1400,6 +1389,7 @@ ModRingKnob* PadEditor::makeKnob(const char* base, const char* labelText)
             proc.getAPVTS().getParameter(k->dest)))
         sliderAtt.push_back(std::make_unique<juce::SliderParameterAttachment>(*par, *k, nullptr));
 
+    k->setHelp(ui::padHelp(base));
     k->onDragStart = [this]
     {
         if (inPLockMode) proc.getSequencer().beginEditGesture();
@@ -1435,14 +1425,17 @@ juce::ComboBox* PadEditor::makeCombo(const char* base, const juce::StringArray& 
     if (auto* par = dynamic_cast<juce::RangedAudioParameter*>(
             proc.getAPVTS().getParameter(padParamId(pad, base))))
         comboAtt.push_back(std::make_unique<juce::ComboBoxParameterAttachment>(*par, *cb, nullptr));
+    if (const auto help = ui::padHelp(base); help.isNotEmpty())
+        cb->setTooltip(help);
     content->addAndMakeVisible(cb);
     return cb;
 }
 
 juce::Label* PadEditor::makeCaption(const char* text)
 {
-    auto l = ui::makeLabel(text, 10.5f, ui::accentHot());
-    l->setFont(uiFont(10.5f, true));
+    auto l = ui::makeLabel(text, 11.f, ui::accent());
+    l->setFont(uiFont(11.f, true));
+    l->setBorderSize({});
     captions.push_back(l.get());
     content->addAndMakeVisible(l.get());
     return l.release();
@@ -1453,9 +1446,10 @@ void PadEditor::updateModuleControls(int srcType)
     const bool isSampler = (srcType == SRC_SAMPLE);
 
     if (moduleCaption != nullptr)
-        moduleCaption->setText(isSampler ? "SAMPLE PLAYBACK & WAVEFORM ENGINE" : "MODULE SYNTHESIS ENGINE (LUA DSP)",
+        moduleCaption->setText(isSampler ? "SAMPLE" : "SOUND",
                                juce::dontSendNotification);
 
+    if (shapeView) shapeView->setVisible(! isSampler);
     if (isSampler)
     {
         if (waveformDisplay) waveformDisplay->setVisible(true);
@@ -1534,167 +1528,60 @@ void PadEditor::chooseSample()
 void PadEditor::updateIfxLabels(int ifxType)
 {
     if (ifxKnobs.size() < 4) return;
-    switch (ifxType)
+    const auto names = insertFxKnobs(ifxType);
+    for (int i = 0; i < 4; ++i)
     {
-        case 1: // Flanger
-            ifxKnobs[0]->setLabel("RATE");
-            ifxKnobs[1]->setLabel("DEPTH");
-            ifxKnobs[2]->setLabel("FEEDBK");
-            ifxKnobs[3]->setLabel("MIX");
-            break;
-        case 2: // Chorus
-            ifxKnobs[0]->setLabel("RATE");
-            ifxKnobs[1]->setLabel("DEPTH");
-            ifxKnobs[2]->setLabel("WIDTH");
-            ifxKnobs[3]->setLabel("MIX");
-            break;
-        case 3: // Crusher
-            ifxKnobs[0]->setLabel("DOWNSMPL");
-            ifxKnobs[1]->setLabel("BITS");
-            ifxKnobs[2]->setLabel("DRIVE");
-            ifxKnobs[3]->setLabel("MIX");
-            break;
-        case 4: // Phaser
-            ifxKnobs[0]->setLabel("RATE");
-            ifxKnobs[1]->setLabel("DEPTH");
-            ifxKnobs[2]->setLabel("RESON");
-            ifxKnobs[3]->setLabel("MIX");
-            break;
-        case 5: // Overdrive
-            ifxKnobs[0]->setLabel("DRIVE");
-            ifxKnobs[1]->setLabel("TONE");
-            ifxKnobs[2]->setLabel("DYNA");
-            ifxKnobs[3]->setLabel("MIX");
-            break;
-        case 6: // Fuzz
-            ifxKnobs[0]->setLabel("GAIN");
-            ifxKnobs[1]->setLabel("BITE");
-            ifxKnobs[2]->setLabel("LOW CUT");
-            ifxKnobs[3]->setLabel("MIX");
-            break;
-        case 7: // Tape Echo
-            ifxKnobs[0]->setLabel("TIME");
-            ifxKnobs[1]->setLabel("FEEDBK");
-            ifxKnobs[2]->setLabel("DAMP");
-            ifxKnobs[3]->setLabel("MIX");
-            break;
-        case 8: // Plate Reverb
-            ifxKnobs[0]->setLabel("SIZE");
-            ifxKnobs[1]->setLabel("DECAY");
-            ifxKnobs[2]->setLabel("DAMP");
-            ifxKnobs[3]->setLabel("MIX");
-            break;
-        case 9: // Pitch Shift
-            ifxKnobs[0]->setLabel("PITCH");
-            ifxKnobs[1]->setLabel("FINE");
-            ifxKnobs[2]->setLabel("FEEDBK");
-            ifxKnobs[3]->setLabel("MIX");
-            break;
-        case 10: // Formant
-            ifxKnobs[0]->setLabel("VOWEL");
-            ifxKnobs[1]->setLabel("RESON");
-            ifxKnobs[2]->setLabel("BRIGHT");
-            ifxKnobs[3]->setLabel("MIX");
-            break;
-        case 11: // Ring Mod
-            ifxKnobs[0]->setLabel("FREQ");
-            ifxKnobs[1]->setLabel("SHAPE");
-            ifxKnobs[2]->setLabel("DRIVE");
-            ifxKnobs[3]->setLabel("MIX");
-            break;
-        case 12: // Hall Reverb
-            ifxKnobs[0]->setLabel("SIZE");
-            ifxKnobs[1]->setLabel("DAMP");
-            ifxKnobs[2]->setLabel("PRE-DLY");
-            ifxKnobs[3]->setLabel("MIX");
-            break;
-        case 13: // Chamber Reverb
-            ifxKnobs[0]->setLabel("DECAY");
-            ifxKnobs[1]->setLabel("SIZE");
-            ifxKnobs[2]->setLabel("DAMP");
-            ifxKnobs[3]->setLabel("MIX");
-            break;
-        case 14: // Spring Reverb
-            ifxKnobs[0]->setLabel("TENSION");
-            ifxKnobs[1]->setLabel("BOING");
-            ifxKnobs[2]->setLabel("TONE");
-            ifxKnobs[3]->setLabel("MIX");
-            break;
-        case 15: // Gated Reverb
-            ifxKnobs[0]->setLabel("GATE");
-            ifxKnobs[1]->setLabel("DENSITY");
-            ifxKnobs[2]->setLabel("TONE");
-            ifxKnobs[3]->setLabel("MIX");
-            break;
-        case 16: // Ping-Pong Delay
-            ifxKnobs[0]->setLabel("TIME");
-            ifxKnobs[1]->setLabel("FEEDBK");
-            ifxKnobs[2]->setLabel("DAMP");
-            ifxKnobs[3]->setLabel("MIX");
-            break;
-        case 17: // Dub Delay
-            ifxKnobs[0]->setLabel("TIME");
-            ifxKnobs[1]->setLabel("FEEDBK");
-            ifxKnobs[2]->setLabel("CUTOFF");
-            ifxKnobs[3]->setLabel("MIX");
-            break;
-        case 18: // Tube Saturator
-            ifxKnobs[0]->setLabel("DRIVE");
-            ifxKnobs[1]->setLabel("BIAS");
-            ifxKnobs[2]->setLabel("WARMTH");
-            ifxKnobs[3]->setLabel("MIX");
-            break;
-        case 19: // Wavefolder
-            ifxKnobs[0]->setLabel("FOLDS");
-            ifxKnobs[1]->setLabel("SYMMETRY");
-            ifxKnobs[2]->setLabel("SMOOTH");
-            ifxKnobs[3]->setLabel("MIX");
-            break;
-        case 20: // Frequency Shifter
-            ifxKnobs[0]->setLabel("SHIFT");
-            ifxKnobs[1]->setLabel("FEEDBK");
-            ifxKnobs[2]->setLabel("DIR");
-            ifxKnobs[3]->setLabel("MIX");
-            break;
-        case 21: // Stereo Detuner
-            ifxKnobs[0]->setLabel("DETUNE");
-            ifxKnobs[1]->setLabel("SPREAD");
-            ifxKnobs[2]->setLabel("FEEDBK");
-            ifxKnobs[3]->setLabel("MIX");
-            break;
-        default: // Off
-            ifxKnobs[0]->setLabel("P1");
-            ifxKnobs[1]->setLabel("P2");
-            ifxKnobs[2]->setLabel("P3");
-            ifxKnobs[3]->setLabel("MIX");
-            break;
+        auto* k = ifxKnobs[(size_t) i];
+        k->textFromValueFunction = [ifxType, i](double v) { return ValueText::insertFx(ifxType, i + 1, (float) v); };
+        k->setLabel(names[i]);
     }
+    if (shownIfx != ifxType)
+    {
+        shownIfx = ifxType;
+        content->repaint();
+    }
+}
+
+// What has no effect at the moment is drawn faint, so that the eye finds what does
+void PadEditor::updateFaint()
+{
+    const auto value = [this](ModRingKnob* k) { return k->getValue(); };
+    const bool filterOff = vcfTypeCombo->getSelectedItemIndex() <= 0;
+    for (auto* k : vcfKnobs) k->setFaint(filterOff);
+    for (size_t band = 0; band + 1 < eqKnobs.size(); band += 2)
+        eqKnobs[band]->setFaint(std::abs(value(eqKnobs[band + 1])) < 0.05);
+    const bool compOff = value(dynKnobs[1]) < 1.02 || value(dynKnobs[0]) > -0.05;
+    dynKnobs[2]->setFaint(compOff);
+    dynKnobs[3]->setFaint(compOff);
 }
 
 void PadEditor::resized()
 {
     auto r = getLocalBounds();
-    auto bannerBounds = r.removeFromBottom(34);
     if (pLockBanner != nullptr)
     {
-        pLockBanner->setBounds(bannerBounds.reduced(6, 2));
-        auto pb = pLockBanner->getLocalBounds().reduced(4);
-        if (pLockBannerTitle) pLockBannerTitle->setBounds(pb.removeFromLeft(280));
-        if (pLockExitBtn)     pLockExitBtn->setBounds(pb.removeFromRight(60));
-        pb.removeFromRight(8);
-        if (pLockClearBtn)    pLockClearBtn->setBounds(pb.removeFromRight(96));
-        pb.removeFromRight(8);
-        if (pLockSaveBtn)     pLockSaveBtn->setBounds(pb.removeFromRight(106));
-
         pLockBanner->setVisible(inPLockMode);
         if (inPLockMode)
+        {
+            pLockBanner->setBounds(r.removeFromBottom(36).reduced(8, 2));
+            auto pb = pLockBanner->getLocalBounds().reduced(4);
+            pLockExitBtn->setBounds(pb.removeFromRight(60));
+            pb.removeFromRight(8);
+            pLockClearBtn->setBounds(pb.removeFromRight(106));
+            pb.removeFromRight(8);
+            pLockSaveBtn->setBounds(pb.removeFromRight(116));
+            pLockBannerTitle->setBounds(pb);
             pLockBanner->toFront(false);
+        }
     }
 
-    if (viewport != nullptr)
-        viewport->setBounds(r);
-    if (content != nullptr)
-        content->setSize(r.getWidth(), 836);
+    // The page fits its space; only under a long sampler with everything open does it scroll
+    viewport->setScrollBarsShown(true, false);
+    viewport->setBounds(r);
+    const bool isSampler = srcCombo->getSelectedItemIndex() == SRC_SAMPLE;
+    const int needed = isSampler ? 580 : 510;
+    const int height = juce::jmax(needed, r.getHeight());
+    content->setSize(r.getWidth() - (height > r.getHeight() ? viewport->getScrollBarThickness() : 0), height);
 }
 
 void PadEditor::paint(juce::Graphics& g)
@@ -1704,191 +1591,131 @@ void PadEditor::paint(juce::Graphics& g)
 
 void PadEditor::Content::resized()
 {
-    const int w = getWidth();
-    int curY = 6;
-
-    // Header row
-    auto hr = juce::Rectangle<int>(8, curY, w - 16, 28);
-    if (owner.prevPadBtn) owner.prevPadBtn->setBounds(hr.removeFromLeft(26));
-    hr.removeFromLeft(4);
-    if (owner.nextPadBtn) owner.nextPadBtn->setBounds(hr.removeFromLeft(26));
-    hr.removeFromLeft(8);
-    if (owner.padLabel)   owner.padLabel->setBounds(hr.removeFromLeft(46));
-    hr.removeFromLeft(6);
-    if (owner.playBtn)    owner.playBtn->setBounds(hr.removeFromLeft(48));
-    hr.removeFromLeft(6);
-    if (owner.previewToggleBtn) owner.previewToggleBtn->setBounds(hr.removeFromLeft(92));
-    hr.removeFromLeft(8);
-    if (owner.nameEdit)   owner.nameEdit->setBounds(hr.removeFromLeft(110));
-    hr.removeFromLeft(6);
-    if (owner.colourBtn)  owner.colourBtn->setBounds(hr.removeFromLeft(24));
-    hr.removeFromLeft(12);
-    if (owner.srcCombo)   owner.srcCombo->setBounds(hr.removeFromLeft(140));
-
-    curY += 34;
-
-    // Card 1: Module Sound Engine + Presets + Knobs (h: 222)
-    const int c1Y = curY;
-    if (! owner.captions.empty() && owner.captions[0])
-        owner.captions[0]->setBounds(12, c1Y + 4, 260, 16);
-
-    // Presets Row inside Card 1: Category + Sound Preset + Save + Script Editor + AI Prompt + Lua Badge
-    auto pRow = juce::Rectangle<int>(12, c1Y + 22, w - 24, 24);
-    if (owner.categoryCombo)     owner.categoryCombo->setBounds(pRow.removeFromLeft(110));
-    pRow.removeFromLeft(6);
-    if (owner.soundPresetCombo)  owner.soundPresetCombo->setBounds(pRow.removeFromLeft(150));
-    pRow.removeFromLeft(6);
-    if (owner.savePresetBtn)     owner.savePresetBtn->setBounds(pRow.removeFromLeft(96));
-    pRow.removeFromLeft(10);
-    if (owner.editScriptBtn)     owner.editScriptBtn->setBounds(pRow.removeFromLeft(100));
-    pRow.removeFromLeft(6);
-    if (owner.aiPromptBtn)       owner.aiPromptBtn->setBounds(pRow.removeFromLeft(86));
-    pRow.removeFromLeft(10);
-    if (owner.scriptStatusBadge) owner.scriptStatusBadge->setBounds(pRow);
-
-    int s = 0;
-    if (owner.srcCombo) s = owner.srcCombo->getSelectedItemIndex();
-    const bool isSampler = (s == SRC_SAMPLE);
-
-    if (isSampler)
+    auto& o = owner;
+    if (o.captions.size() < 6 || o.noteCombo == nullptr)
+        return; // still being built
+    auto r = getLocalBounds().reduced(8, 7);
+    const int gap = 7;
+    const auto row = [](std::initializer_list<ModRingKnob*> knobs, juce::Rectangle<int> area)
     {
-        auto sRow = juce::Rectangle<int>(12, c1Y + 22, w - 24, 22);
-        if (owner.fileBtn)     owner.fileBtn->setBounds(sRow.removeFromLeft(90));
-        sRow.removeFromLeft(8);
-        if (owner.sampleLabel) owner.sampleLabel->setBounds(sRow);
-
-        if (owner.waveformDisplay)
-            owner.waveformDisplay->setBounds(12, c1Y + 48, w - 24, 76);
-
-        // Sampler ADSR + Playback knobs
-        const int numKnobs = 8;
-        const int smplKnobW = (w - 24) / numKnobs;
-        std::array<ModRingKnob*, 8> allSmplKnobs = {
-            owner.satkKnob, owner.sdecKnob, owner.ssusKnob, owner.srelKnob,
-            owner.tuneKnob, owner.lvlKnob, owner.panKnob, owner.drvKnob
-        };
-        for (int i = 0; i < numKnobs; ++i)
+        int i = 0;
+        for (auto* k : knobs)
         {
-            if (allSmplKnobs[i])
-                allSmplKnobs[i]->setBounds(12 + i * smplKnobW, c1Y + 132, smplKnobW - 4, 76);
+            const int x0 = area.getWidth() * i / (int) knobs.size(), x1 = area.getWidth() * (i + 1) / (int) knobs.size();
+            k->setBounds(area.getX() + x0 + 1, area.getY(), x1 - x0 - 2, area.getHeight());
+            ++i;
         }
-    }
-    else
+    };
+    const auto rowOf = [](const std::vector<ModRingKnob*>& knobs, juce::Rectangle<int> area)
     {
-        // 5 Synth Knobs in Row 1 (Pitch, Decay, Drive, Level, Pan)
-        const int knobW = (w - 24) / 5;
-        for (size_t i = 0; i < owner.synthKnobsRow1.size(); ++i)
+        for (size_t i = 0; i < knobs.size(); ++i)
         {
-            if (owner.synthKnobsRow1[i])
-                owner.synthKnobsRow1[i]->setBounds(12 + (int) i * knobW, c1Y + 54, knobW - 6, 76);
+            const int n = (int) knobs.size(), x0 = area.getWidth() * (int) i / n, x1 = area.getWidth() * ((int) i + 1) / n;
+            knobs[i]->setBounds(area.getX() + x0 + 1, area.getY(), x1 - x0 - 2, area.getHeight());
         }
+    };
+    o.cards.clear();
+    const auto card = [&](int height) { o.cards.push_back(r.removeFromTop(height)); r.removeFromTop(gap); return o.cards.back().reduced(10, 7); };
 
-        // 5 Module Variable & Modulation Knobs in Row 2 (P1, P2, P3, P4, Mod Amt)
-        for (size_t i = 0; i < owner.synthKnobsRow2.size(); ++i)
-        {
-            if (owner.synthKnobsRow2[i])
-                owner.synthKnobsRow2[i]->setBounds(12 + (int) i * knobW, c1Y + 138, knobW - 6, 76);
-        }
+    // Which pad
+    auto head = r.removeFromTop(26);
+    r.removeFromTop(gap);
+    const auto put = [&head](juce::Component* c, int width, int after) { c->setBounds(head.removeFromLeft(width)); head.removeFromLeft(after); };
+    put(o.prevPadBtn, 26, 3);
+    put(o.nextPadBtn, 26, 8);
+    put(o.padLabel, 44, 6);
+    put(o.colourBtn, 26, 4);
+    put(o.nameEdit, 170, 8);
+    put(o.playBtn, 56, 4);
+    put(o.previewToggleBtn, 104, 4);
+    o.srcCombo->setBounds(head.removeFromRight(170));
+
+    // Heights: the picture and the curves share what is left after the fixed parts
+    const int knobRow = 74, routing = 55, effects = 105, soundFixed = 26 + 6 + knobRow + 14, toneFixed = 24 + knobRow + 16;
+    const int spare = juce::jmax(0, r.getHeight() - routing - effects - soundFixed - toneFixed - 3 * gap);
+    const bool isSampler = o.srcCombo->getSelectedItemIndex() == SRC_SAMPLE;
+    const int curve = juce::jmax(50, juce::roundToInt((float) spare * 0.55f));
+    int picture = spare - curve - 6;
+    if (picture < (isSampler ? 60 : 34)) picture = isSampler ? 60 : 0;
+
+    // 1. The sound
+    {
+        auto c = card(soundFixed + picture + (picture > 0 ? 6 : 0));
+        auto top = c.removeFromTop(24);
+        o.captions[0]->setBounds(top.removeFromLeft(66));
+        auto lua = top;
+        o.categoryCombo->setBounds(lua.removeFromLeft(140));   lua.removeFromLeft(5);
+        o.soundPresetCombo->setBounds(lua.removeFromLeft(220)); lua.removeFromLeft(12);
+        o.savePresetBtn->setBounds(lua.removeFromLeft(100));   lua.removeFromLeft(5);
+        o.editScriptBtn->setBounds(lua.removeFromLeft(100));   lua.removeFromLeft(5);
+        o.aiPromptBtn->setBounds(lua.removeFromLeft(82));      lua.removeFromLeft(8);
+        o.scriptStatusBadge->setBounds(lua);
+        o.fileBtn->setBounds(top.removeFromLeft(110));
+        top.removeFromLeft(8);
+        o.sampleLabel->setBounds(top);
+        c.removeFromTop(6);
+        const auto view = c.removeFromTop(picture);
+        o.waveformDisplay->setBounds(view);
+        o.shapeView->setBounds(view);
+        o.shapeView->setVisible(! isSampler && picture > 0);
+        if (picture > 0) c.removeFromTop(6);
+        const auto knobs = c.removeFromTop(knobRow);
+        if (isSampler)
+            row({ o.satkKnob, o.sdecKnob, o.ssusKnob, o.srelKnob, o.tuneKnob, o.drvKnob, o.lvlKnob, o.panKnob }, knobs);
+        else
+            row({ o.p1Knob, o.p2Knob, o.p3Knob, o.p4Knob, o.p5Knob, o.tuneKnob, o.decKnob, o.drvKnob, o.lvlKnob, o.panKnob }, knobs);
     }
 
-    curY = c1Y + 230;
+    // 2. Filter, EQ and compressor: every knob of the row gets the same width
+    {
+        auto c = card(toneFixed + curve);
+        const int gutter = 12, unit = (c.getWidth() - 2 * gutter) / 14;
+        auto filter = c.removeFromLeft(unit * 3);
+        c.removeFromLeft(gutter);
+        auto eq = c.removeFromLeft(unit * 6);
+        c.removeFromLeft(gutter);
+        auto comp = c;
+        auto head1 = filter.removeFromTop(20);
+        o.captions[1]->setBounds(head1.removeFromLeft(48));
+        o.vcfTypeCombo->setBounds(head1);
+        o.captions[2]->setBounds(eq.removeFromTop(20));
+        o.captions[3]->setBounds(comp.removeFromTop(20));
+        for (auto* a : { &filter, &eq, &comp }) a->removeFromTop(4);
+        o.vcfGraph->setBounds(filter.removeFromTop(curve));
+        o.eqGraph->setBounds(eq.removeFromTop(curve));
+        o.compGraph->setBounds(comp.removeFromTop(curve));
+        rowOf(o.vcfKnobs, filter.removeFromBottom(knobRow));
+        rowOf(o.eqKnobs, eq.removeFromBottom(knobRow));
+        rowOf(o.dynKnobs, comp.removeFromBottom(knobRow));
+    }
 
-    // =======================================================================
-    // Card 2: Unified Processing Strip (VCF + EQ + Compressor SIDE-BY-SIDE!)
-    // =======================================================================
-    const int c2Y = curY;
-    if (owner.captions.size() > 1 && owner.captions[1])
-        owner.captions[1]->setBounds(12, c2Y + 4, w - 24, 16);
+    // 3. Insert effect and sends
+    {
+        auto c = card(effects);
+        auto sends = c.removeFromRight(juce::roundToInt((float) c.getWidth() * 0.38f));
+        o.captions[4]->setBounds(c.removeFromTop(16));
+        o.captions[5]->setBounds(sends.removeFromTop(16));
+        o.ifxCombo->setBounds(c.removeFromLeft(150).withSizeKeepingCentre(150, 24).translated(0, -8));
+        c.removeFromLeft(10);
+        rowOf(o.ifxKnobs, c.withTrimmedRight(16));
+        rowOf(o.sendKnobs, sends);
+    }
 
-    const int totalStripW = w - 24;
-    const int vcfW = (int) (totalStripW * 0.28f);
-    const int eqW  = (int) (totalStripW * 0.44f);
-    const int compW = totalStripW - vcfW - eqW - 16;
-
-    // --- Section 1: Resonant VCF (Left Column) ---
-    const int vcfX = 12;
-    if (owner.vcfTypeCombo)
-        owner.vcfTypeCombo->setBounds(vcfX, c2Y + 22, vcfW, 22);
-
-    if (owner.vcfGraph)
-        owner.vcfGraph->setBounds(vcfX, c2Y + 46, vcfW, 68);
-
-    const int vcfKnobW = vcfW / 3;
-    for (size_t i = 0; i < owner.vcfKnobs.size(); ++i)
-        if (owner.vcfKnobs[i])
-            owner.vcfKnobs[i]->setBounds(vcfX + (int) i * vcfKnobW, c2Y + 116, vcfKnobW - 4, 62);
-
-    // --- Section 2: 3-Band Parametric EQ (Center Column) ---
-    const int eqX = vcfX + vcfW + 8;
-    if (owner.eqGraph)
-        owner.eqGraph->setBounds(eqX, c2Y + 22, eqW, 92);
-
-    const int eqKnobW = eqW / 6;
-    for (size_t i = 0; i < owner.eqKnobs.size(); ++i)
-        if (owner.eqKnobs[i])
-            owner.eqKnobs[i]->setBounds(eqX + (int) i * eqKnobW, c2Y + 116, eqKnobW - 4, 62);
-
-    // --- Section 3: Dynamics Compressor (Right Column) ---
-    const int compX = eqX + eqW + 8;
-    if (owner.compGraph)
-        owner.compGraph->setBounds(compX, c2Y + 22, compW, 92);
-
-    const int compKnobW = compW / (int) owner.dynKnobs.size();
-    for (size_t i = 0; i < owner.dynKnobs.size(); ++i)
-        if (owner.dynKnobs[i])
-            owner.dynKnobs[i]->setBounds(compX + (int) i * compKnobW, c2Y + 116, compKnobW - 4, 62);
-
-    curY = c2Y + 194;
-
-    // =======================================================================
-    // Card 3: Aux Sends & Insert Multi-FX (h: 96)
-    // =======================================================================
-    const int c3Y = curY;
-    if (owner.captions.size() > 2 && owner.captions[2])
-        owner.captions[2]->setBounds(12, c3Y + 4, 380, 16);
-
-    if (owner.ifxCombo)
-        owner.ifxCombo->setBounds(14, c3Y + 36, 120, 24);
-
-    for (size_t i = 0; i < owner.ifxKnobs.size(); ++i)
-        if (owner.ifxKnobs[i])
-            owner.ifxKnobs[i]->setBounds(144 + (int) i * 66, c3Y + 20, 62, 68);
-
-    for (size_t i = 0; i < owner.sendKnobs.size(); ++i)
-        if (owner.sendKnobs[i])
-            owner.sendKnobs[i]->setBounds(w - 4 * 66 - 14 + (int) i * 66, c3Y + 20, 62, 68);
-
-    curY = c3Y + 104;
-
-    // =======================================================================
-    // Card 4: Routing & MIDI (h: 62)
-    // =======================================================================
-    const int c4Y = curY;
-    if (owner.captions.size() > 3 && owner.captions[3])
-        owner.captions[3]->setBounds(12, c4Y + 4, 200, 16);
-
-    const int rW = (w - 28) / 5;
-    if (owner.chokeCombo) owner.chokeCombo->setBounds(14 + 0 * rW, c4Y + 26, rW - 6, 24);
-    if (owner.busCombo)   owner.busCombo->setBounds(14 + 1 * rW, c4Y + 26, rW - 6, 24);
-    if (owner.modeCombo)  owner.modeCombo->setBounds(14 + 2 * rW, c4Y + 26, rW - 6, 24);
-    if (owner.chanCombo)  owner.chanCombo->setBounds(14 + 3 * rW, c4Y + 26, rW - 6, 24);
-    if (owner.noteCombo)  owner.noteCombo->setBounds(14 + 4 * rW, c4Y + 26, rW - 6, 24);
-
-    for (size_t i = 0; i < owner.routeLabels.size(); ++i)
-        if (owner.routeLabels[i])
-            owner.routeLabels[i]->setBounds(14 + (int) i * rW, c4Y + 12, rW - 6, 14);
-
-    curY = c4Y + 70;
-
-    // =======================================================================
-    // Card 5: Pad Local Modulations (h: 186)
-    // =======================================================================
-    const int c5Y = curY;
-    if (owner.captions.size() > 4 && owner.captions[4])
-        owner.captions[4]->setBounds(12, c5Y + 4, 200, 16);
-
-    if (owner.connList)
-        owner.connList->setBounds(14, c5Y + 22, w - 28, 154);
+    // 4. Where it plays and what plays it
+    {
+        auto c = card(routing).reduced(0, -1);
+        juce::ComboBox* combos[] = { o.chokeCombo, o.busCombo, o.modeCombo, o.chanCombo, o.noteCombo };
+        const int w = (c.getWidth() - 4 * 8) / 5;
+        for (int i = 0; i < 5; ++i)
+        {
+            auto cell = c.removeFromLeft(w);
+            c.removeFromLeft(8);
+            o.routeLabels[(size_t) i]->setBounds(cell.removeFromTop(14));
+            cell.removeFromTop(3);
+            combos[i]->setBounds(cell.removeFromTop(24));
+        }
+    }
+    repaint();
 }
 
 } // namespace f64

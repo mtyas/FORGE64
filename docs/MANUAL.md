@@ -32,13 +32,12 @@ Support the project: [![Ko-fi](https://img.shields.io/badge/Ko--fi-Support%20My%
 7. [Live Performance & Macro Dashboard](#7-live-performance--macro-dashboard)
    - [Dual Interactive XY Expression Pads](#dual-interactive-xy-expression-pads)
    - [8 Global Performance Macros](#8-global-performance-macros)
-   - [16-Pad Roll & Stutter Repeat Matrix](#16-pad-roll--stutter-repeat-matrix)
 8. [53-Source Modulation Matrix & Live Visualizers](#8-53-source-modulation-matrix--live-visualizers)
    - [Live Waveform & Activity Monitoring](#live-waveform--activity-monitoring)
-   - [LFOs, Lorenz Chaos, DAHDSR Envelopes, Mod Sequencers & MIDI](#modulation-sources)
+   - [LFOs, Lorenz Chaos, DAHDSR Envelopes, Mod Sequencers & MIDI](#8-53-source-modulation-matrix--live-visualizers)
    - [Drag-and-Drop Modulation Routing & Modulation Rings](#drag-and-drop-modulation-routing)
 9. [Embedded Lua 5.4 DSP Script Editor & AI Prompt Generator](#9-embedded-lua-54-dsp-script-editor--ai-prompt-generator)
-   - [Real-Time Audio Thread Safety (The Zero-Allocation Rule)](#real-time-audio-thread-safety)
+   - [Real-Time Audio Thread Safety (The Zero-Allocation Rule)](#real-time-audio-thread-safety-the-zero-allocation-rule)
    - [Lua DSP API Specification](#lua-dsp-api-specification)
    - [Using the Built-in AI Agent Prompt Generator](#using-the-built-in-ai-agent-prompt-generator)
 10. [Preset Hierarchy & File Management (.kit, .bnk, .pad, .f64snd)](#10-preset-hierarchy--file-management)
@@ -81,15 +80,24 @@ The top header bar provides instant access to global navigation and session util
   - **Bank C (Pads 33–48)**: World & Acoustic Percussion (Congas, Agogos, Wood Blocks, Cowbells, Chinas).
   - **Bank D (Pads 49–64)**: Melodic Synths, Acid, Plucks & Cyber FX (Karplus-Strong, 303 Stabs, Zaps, Drones).
 - **Navigation Tabs**:
-  - `PAD GRID`: The 16-pad performance view with solo, mute, audition, and sample drop.
+  - `PADS`: The 16-pad performance view with solo, mute, audition, and sample drop.
   - `PAD EDIT`: Focused deep-dive editor for sound design on the selected pad.
   - `MIX & FX`: Studio mixing console with 4 Aux Return racks and Master Bus processing.
   - `SEQUENCER`: 8-track polyrhythmic step sequencer with 10 lock modes and song arranger.
-  - `PERFORM`: Dual XY expression pads, macro controls, and roll/stutter buttons.
+  - `PERFORM`: Two XY pads that can record and loop a movement, and the eight macros.
 - **Undo / Redo Icons (`↺` / `↻`)**: Comprehensive undo history stack for all parameter adjustments (`Ctrl+Z` / `Ctrl+Y`).
 - **MIDI Learn Button (`LEARN`)**: Click to arm. Touch any on-screen knob or slider, then move your hardware MIDI controller to pair instantly.
 - **Preset Buttons (`KIT`, `BANK`, `PAD`)**: Three-tier preset saving and loading (.kit, .bnk, .pad).
-- **Master Level Knob**: Global output volume with animated modulation ring and peak clip detection.
+- **Master Level Knob**: Global output volume.
+- **Window size**: Drag the bottom right corner. Everything scales with it, and the size is remembered.
+
+### Working with the controls
+- **Turn a knob**: drag up or down, or use the mouse wheel. Hold `Shift` for small steps.
+- **Type a value**: click the number below a knob. `250 ms`, `1.2 kHz`, `-6 dB`, `L20` and plain numbers all work.
+- **Default value**: double-click a knob, or a point on a graph.
+- **Help**: rest the mouse on any control.
+- **Curves**: the filter, EQ, compressor, LFO and envelope pictures can all be dragged.
+- Controls that do nothing with the present settings are drawn faint.
 
 ---
 
@@ -110,7 +118,7 @@ The Pad Grid provides immediate access to all 64 pads organized in four banks of
 - **Duck**: Right-click a pad and choose another pad under **Duck > When this pad hits**. Every hit there turns this pad and its sends down by the chosen amount, and it comes back over the release time. It also works when the other pad is muted, so a silent pad can do the pumping.
 - **Pitch Wheel and MPE**: A pad in **Chromatic** mode plays chords of up to 8 notes on its MIDI channel. Right-click it and choose how far the pitch wheel bends under **Pitch Wheel** (Off to 48 semitones). With **MPE** on, it takes channels 2 to 16 instead (except channels that other chromatic pads have to themselves), so that each finger on an MPE controller bends its own note, and pressing harder makes that note up to twice as loud. Channel 1 bends all notes by up to 2 semitones. Pads with a script play one note at a time and follow the last one.
 - **Pad Copy (Alt + Drag)**: Hold `Alt` and drag one pad onto another to duplicate its entire sound design, parameters, and script.
-- **Bank Colors**: Pads are color-coded per bank (Bank A: Steel Blue, Bank B: Forest Green, Bank C: Molten Amber, Bank D: Royal Purple) for instant visual orientation during live sessions.
+- **Pad picture and colour**: Each pad shows the shape of its last hit. Its colour follows the kind of sound (kicks, snares, hats, toms...); choose your own with the colour square in **PAD EDIT**.
 
 ---
 
@@ -187,11 +195,11 @@ The sequencer combines the step-by-step groove of iconic hardware beatboxes with
 
 ### Sequencer Architecture & Navigation
 - **8 Dedicated Tracks**: Each track triggers an assigned pad (from Pad 1 to Pad 64).
-- **Transport**: Internal `PLAY` / `STOP`, tempo tracking, and `SWING` (50%–75%).
+- **Transport**: Internal `PLAY` / `STOP`, tempo tracking, and `SWING`.
 - **Header record button**: The small red circle after banks A–D starts and stops overdubbing onto the selected track from any page. A bright record button, red track banner and softly breathing red frame around the pad grid indicate recording. Existing steps continue to play while overdubbing (normal mute/solo controls still apply). Existing steps remain; mouse pad hits and MIDI notes replace the nearest step, including its previous locks. The last hit wins when several fall on the same step. Press the same button again to finish; Undo restores the track before the take.
 - **16 Patterns**: Quick switching between patterns `1` through `16`.
 - **4-Page Navigation**: Jumps between 16-step pages: `1-16`, `17-32`, `33-48`, and `49-64`.
-- **Clipboard Operations**: `COPY`, `PASTE`, `CLEAR`, and `RAND` (randomizes active track or all tracks).
+- **Clipboard Operations**: `COPY`, `PASTE`, `CLEAR`, and `RANDOM` (the selected track; Shift-click for all tracks).
 - **Clean Initialization**: Sequencer initializes completely clean and empty by default.
 
 ### Polyrhythms & Independent Track Lengths
@@ -206,23 +214,23 @@ This creates continuously evolving polyrhythms and polymetric phase relationship
 ### Quick-Edit Lock Modes
 
 Right-click any lock mode button to open its menu. **Reset all locks to default** clears only that variable across the selected track, including hidden steps. **Random locks** offers 10%, 25%, 50%, 75%, or 100% randomness for every step within the track length. Lower amounts keep values closer to their defaults. Neither action changes which steps are active, and both support Undo.
-The lock row provides 10 color-coded edit buttons. Selecting a mode changes the step controls to edit that parameter. Drag vertically or scroll to adjust a step. Undo/Redo restores sequencer edits, including track settings, copied steps, locks and song blocks; a drag is one action. Right-click a track name in either sequencer view to copy or paste that complete track, including all 64 steps and its settings.
+The **SHOW** row has 10 buttons. The steps then show that value, and dragging them changes it. Drag vertically or scroll to adjust a step. Undo/Redo restores sequencer edits, including track settings, copied steps, locks and song blocks; a drag is one action. Right-click a track name in either sequencer view to copy or paste that complete track, including all 64 steps and its settings.
 
-| Button | Mode | Color Code | Description | Range |
-| :--- | :--- | :--- | :--- | :--- |
-| **VEL** | Velocity | Amber (`#FF9900`) | Step trigger velocity | 1% to 100% |
-| **PROB** | Probability | Electric Blue (`#00B4D8`) | Chance that step triggers | 0% to 100% |
-| **TIME** | Microtiming | Violet (`#B5179E`) | Sub-sample timing shift | -50% to +50% |
-| **PITCH** | Pitch Offset | Goldenrod (`#FFB703`) | Semitone offset for hit | -24 to +24 st |
-| **DECAY** | Decay Length | Mint Green (`#06D6A0`) | Override decay time | 0.01s to 6.0s |
-| **DRIVE** | Drive Amount | Flame Orange (`#FF5400`) | Saturation level | 0% to 100% |
-| **LEVEL** | Pad Level | Coral (`#EF476F`) | Gain trim | 0% to 100% |
-| **PAN** | Stereo Pan | Cyan (`#48CAE4`) | Stereo placement | 100% L to 100% R |
-| **RATCH** | Ratchet | Cyan | Evenly spaced triggers within one step | 1 to 8 |
-| **COND** | Condition | Blue | When the step plays, counted in times round its track | See below |
+| Button | What it sets | Range |
+| :--- | :--- | :--- |
+| **VELOCITY** | How hard the step hits | 5% to 100% |
+| **CHANCE** | How likely the step is to play | 0% to 100% |
+| **TIMING** | Earlier or later than the grid | -50% to +50% of a step |
+| **PITCH** | Pitch offset | -24 to +24 st |
+| **DECAY** | Length of the sound | 0.05x to 5x |
+| **DRIVE** | Extra saturation | 0% to 100% |
+| **LEVEL** | Level | 0% to 150% |
+| **PAN** | Stereo placement (drag sideways) | L100 to R100 |
+| **REPEAT** | Evenly spaced hits within the step | 1 to 8 |
+| **WHEN** | When the step plays, counted in times round its track | See below |
 
 ### Step Conditions & Fills
-Set a condition with the **COND** lane, or in the step menu (right-click a step):
+Set a condition with the **WHEN** view, or in the step menu (right-click a step):
 - **1:2, 2:2, 1:4 ...**: `2:4` plays on the second of every four times round the track.
 - **First time round / Every time but the first**: counted from where the song starts.
 - **During a fill / Not during a fill**: follows the **FILL** button. Automate `Sequencer Fill` to use fills in a song.
@@ -239,13 +247,13 @@ Hold `Ctrl` and click any step in the sequencer to enter **P-Lock Mode**:
 - The step sequencer executes these locked values with sample-accurate precision when the playhead hits that step.
 
 ### Song Mode & Arranger
-Click `PATTERN MODE` to switch into `SONG MODE`:
+Click `MODE: PATTERN` to switch to `MODE: SONG`:
 - Arrange full songs by queuing pattern blocks with independent repeat counters.
 - Supports intro, verse, chorus, bridge, and drop arrangements without touching your DAW's linear timeline.
 - Playback follows the DAW's song position. Start anywhere, and every track and song block is where it would have been when playing from the top.
 
 ### Collapsible Sequencer Drawer
-Located at the bottom of the plugin window, the **Sequencer Drawer** can be expanded at any time using `[^] SEQUENCER DRAWER`, allowing you to program beats while staying on the Pad Grid, Pad Editor, or Mix & FX pages!
+Located at the bottom of the plugin window, the **Sequencer Drawer** can be expanded at any time using `SHOW SEQUENCER`, allowing you to program beats while staying on the Pad Grid, Pad Editor, or Mix & FX pages!
 
 ---
 
@@ -293,6 +301,7 @@ The Stereo Delay mode selector chooses **3:4**, **1:1**, **1:2**, **2:3** or **3
 - Drag an EQ graph node **horizontally** to change its frequency and **vertically** to change its gain. Q remains adjustable using the band's knob.
 - **EQ pre comp / EQ post comp** selects the master processing order. Colour and limiting follow both modules; the order saves with kits and projects. The compressor display shows its transfer curve and live gain reduction.
 - EQ, filter and compressor graphs follow the current modulation without changing the underlying knob settings.
+- **Limiter**: The `LIMITER` switch and `CEILING` knob set the highest peak that leaves the plugin.
 - **Output Peak Meter**: Stereo peak meter with clip hold LEDs and dBFS readout.
 
 ---
@@ -304,14 +313,14 @@ The Performance page provides live stage controls for dynamic manipulation:
 ![FORGE64 Performance Mode](images/forge64_performance.png)
 
 ### Dual Interactive XY Expression Pads
-- **XY Pad 1 & XY Pad 2**: Draggable pucks with physics inertia and spring-back return.
+- **XY Pad 1 & XY Pad 2**: Draggable points. With **SPRING** on, the point goes back to the middle when you let go, at the speed you set.
 - Assign each axis to one of the eight macros, Master Volume, Reverb Size or Delay Time. Use macro modulation connections to control pad parameters.
 - **RECORD** arms movement recording. Press and drag the puck to record; release it to finish and play the movement as a loop. While armed, the next gesture replaces that pad's loop. Each XY pad records independently, for up to 120 seconds.
 - **PLAY/STOP** controls loop playback; **CLEAR** erases that pad's recording. The speed slider runs from **0.125x to 8x**, with **1x** matching the recorded speed.
 - Loops save with kits and DAW projects and continue playing when the editor closes. Touching a puck stops its playback so it can be moved manually. Spring return works during unrecorded manual movement.
 
 ### 8 Global Performance Macros
-- Dedicated macro knobs (`M1` to `M8`) linked to multiple pad parameters simultaneously via the modulation matrix.
+- Eight macro knobs, each connected to as many parameters as you like in the modulation panel (tab `MACRO`). Double-click a macro's name to rename it.
 
 ---
 
@@ -319,19 +328,19 @@ The Performance page provides live stage controls for dynamic manipulation:
 
 FORGE64 features a modular modulation engine with 53 simultaneous modulation sources:
 
-LFO and random source editors offer **Reset on pad trigger**. Turn it on and choose **All Pads (Omni)** or a specific pad in **Trigger Src** (or use **LEARN**). Mouse hits, MIDI notes and sequencer triggers restart that shared source at the trigger sample. LFOs restart from their Phase setting; random sources restart their cycle and generate fresh random values, while Lorenz restarts its trajectory. Leave the switch off for free-running modulation. The choice saves with kits and projects.
+LFO and random source editors offer **Reset on pad trigger**. Turn it on and choose **Any pad** or a specific pad in **Started By** (or use **LEARN**). Mouse hits, MIDI notes and sequencer triggers restart that shared source at the trigger sample. LFOs restart from their Phase setting; random sources restart their cycle and generate fresh random values, while Lorenz restarts its trajectory. Leave the switch off for free-running modulation. The choice saves with kits and projects.
 
 ### Live Waveform & Activity Monitoring
-The right side panel displays live real-time visualizers for all modulation sources:
-- **10 Multi-Wave LFOs**: Live sinusoidal/sawtooth oscilloscope traces.
-- **4 Chaos & Random Generators**: Live chaotic step and smoothed random traces (including Lorenz 3D Attractor dynamics).
-- **10 DAHDSR Envelopes**: Live attack-hold-decay envelope plots.
-- **10 Modulation Step Sequencers**: Live 1 to 32-step sequence plots with polymetric step lengths (1 to 32 steps) and Melodic Quantization with an interactive 1-octave piano keyboard scale selector (C to B).
+The panel on the right shows one kind of source at a time: `LFO`, `RANDOM`, `ENV`, `SEQ`, `MIDI` or `MACRO`. Each tile shows the source's curve, with a point where it is now. Click a tile to edit the source:
+- **10 LFOs**: Drag the picture sideways for the phase, up or down for the rate.
+- **4 Random Generators**: The picture shows what came out in the last seconds (random steps, smooth, drunk walk, steps by chance, Lorenz chaos).
+- **10 Envelopes** (delay, attack, hold, decay, sustain, release): Drag the points for times and sustain level, and the slopes up or down for their curve.
+- **10 Step Sequencers**: 1 to 32 steps, drawn with the mouse, with an optional scale to snap to.
 - In melodic quantize mode, connections to pad **Tune** or global **Voice Pitch** use a fixed amount for the selected octave range. Curve, slew and bipolar conversion are bypassed for these notes. Tune uses the normal ±24-semitone pad range; Voice Pitch uses semitones directly. Lua instruments should follow the standard `p.tune` / pitch tracking convention for exact tuning. Other modulation destinations keep their adjustable amount.
-- **8 Global Macros & MIDI Sources**: Live level bars.
+- **8 Macros and 5 MIDI Sources**: Live level bars.
 
 ### Drag-and-Drop Modulation Routing
-- Click and drag any modulation source badge (e.g. `L1`, `R1`, `E1`) directly onto any knob or slider on the interface to create a connection.
+- Drag a source tile onto any knob to connect them. The list below the tiles shows every connection, or only those of the selected pad.
 - Each modulated knob displays a colored modulation ring showing current depth, modulation range, and live modulated value.
 - Right-click any knob to view, edit, or delete existing modulation routings.
 

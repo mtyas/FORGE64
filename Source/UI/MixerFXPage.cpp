@@ -1,382 +1,337 @@
 #include "MixerFXPage.h"
 #include "../PluginProcessor.h"
+#include "../Engine/ValueText.h"
 
 namespace f64 {
 
-static juce::Colour getAuxThemeColour(int idx)
+static juce::Colour auxColour(int idx)
 {
-    switch (idx)
-    {
-        case 0: return juce::Colour(0xFF00B4D8); // Cyan - Reverb
-        case 1: return juce::Colour(0xFF2EC4B6); // Mint Teal - Delay
-        case 2: return juce::Colour(0xFFFF6B00); // Molten Orange - Saturation / Drive
-        case 3: return juce::Colour(0xFF9D4EDD); // Electric Violet - Modulation / Filter
-        default: return ui::accent();
-    }
+    static const juce::Colour colours[] = { juce::Colour(0xFF74A3AB), juce::Colour(0xFF7FA890), juce::Colour(0xFFD58B55), juce::Colour(0xFFA48DBB) };
+    return colours[juce::jlimit(0, 3, idx)];
 }
 
+static float fingerprint(const MasterFXParams& p)
+{
+    float sum = p.eqOn ? 1.f : 0.f;
+    for (float v : { p.eqLowGain, p.eqLowMidGain, p.eqHiMidGain, p.eqHighGain, p.compThresh, p.compRatio, p.compOn ? 1.f : 0.f }) sum = sum * 1.37f + v;
+    for (size_t i = 0; i < 4; ++i) sum = sum * 1.37f + std::log2(p.eqFrequency[i]) + p.eqQ[i] * 3.f + (float) p.eqShape[i] * 7.f;
+    return sum;
+}
+
+static std::array<float, 4> gainsOf(const MasterFXParams& p) { return { p.eqLowGain, p.eqLowMidGain, p.eqHiMidGain, p.eqHighGain }; }
+
 // ---------------------------------------------------------------------------
-// Real-time 4-Band Master EQ Graphical Frequency Visualizer
+// Master EQ curve
 // ---------------------------------------------------------------------------
 MasterEQGraphView::MasterEQGraphView(Forge64Processor& processor)
     : proc(processor)
 {
-    setTooltip("Drag an EQ node horizontally for frequency and vertically for gain.");
+    setTooltip("Drag a point: sideways for its frequency, up and down for its gain. Turn the wheel over it for its width (Q). "
+               "Double-click it to set it to 0 dB.");
+}
+
+void MasterEQGraphView::refresh()
+{
+    const float now = fingerprint(proc.modulatedMasterParams());
+    if (! juce::approximatelyEqual(now, shown)) { shown = now; repaint(); }
 }
 
 void MasterEQGraphView::paint(juce::Graphics& g)
 {
-    auto bounds = getLocalBounds().toFloat().reduced(2.f);
-
-    // Deep obsidian display screen
-    g.setColour(juce::Colour(0xFF100C0B));
-    g.fillRoundedRectangle(bounds, 4.f);
-    g.setColour(ui::line().withAlpha(0.6f));
-    g.drawRoundedRectangle(bounds, 4.f, 1.0f);
-
-    const float rx = bounds.getX() + 6.f;
-    const float ry = bounds.getY() + 6.f;
-    const float rw = bounds.getWidth() - 12.f;
-    const float rh = bounds.getHeight() - 12.f;
-    const float midY = ry + rh * 0.5f;
-
-    auto freqToX = [&](double f) -> float
-    {
-        return rx + (float) ((std::log10(f / 20.0) / 3.0) * rw);
-    };
-
-    auto gainToY = [&](float gDb) -> float
-    {
-        return midY - (gDb / 15.f) * (rh * 0.44f);
-    };
-
-    // Frequency gridlines
-    static const double gridFreqs[] = { 100.0, 1000.0, 10000.0 };
-    static const char* gridLabels[] = { "100Hz", "1kHz", "10kHz" };
-    g.setFont(uiFont(9.f));
-    for (int i = 0; i < 3; ++i)
-    {
-        float gx = freqToX(gridFreqs[i]);
-        g.setColour(ui::line().withAlpha(0.45f));
-        g.drawVerticalLine((int) gx, ry, ry + rh);
-        g.setColour(ui::dim().withAlpha(0.6f));
-        g.drawText(gridLabels[i], (int) gx - 20, (int) (ry + rh - 12.f), 40, 12, juce::Justification::centred);
-    }
-
-    // Gain gridlines
-    g.setColour(ui::line().withAlpha(0.35f));
-    g.drawHorizontalLine((int) gainToY(6.f), rx, rx + rw);
-    g.drawHorizontalLine((int) gainToY(-6.f), rx, rx + rw);
-    g.setColour(ui::dim().withAlpha(0.3f));
-    g.drawHorizontalLine((int) midY, rx, rx + rw);
-
-    // Gain labels
-    g.setColour(ui::dim().withAlpha(0.55f));
-    g.drawText("+12", (int) rx + 2, (int) gainToY(12.f) - 6, 24, 12, juce::Justification::left);
-    g.drawText("0", (int) rx + 2, (int) midY - 6, 24, 12, juce::Justification::left);
-    g.drawText("-12", (int) rx + 2, (int) gainToY(-12.f) - 6, 24, 12, juce::Justification::left);
-
+    ui::drawWell(g, getLocalBounds().toFloat());
+    const auto r = plot();
     const auto mp = proc.modulatedMasterParams();
-    if (! mp.eqOn)
+
+    g.setFont(uiFont(10.f));
+    for (float f : { 50.f, 100.f, 200.f, 500.f, 1000.f, 2000.f, 5000.f, 10000.f })
     {
-        g.setColour(ui::dim().withAlpha(0.35f));
-        g.drawHorizontalLine((int) midY, rx, rx + rw);
-        g.setFont(uiFont(12.f, true));
-        g.setColour(ui::dim().withAlpha(0.45f));
-        g.drawText("MASTER EQ BYPASSED", bounds, juce::Justification::centred);
-        return;
+        const bool named = f == 100.f || f == 1000.f || f == 10000.f;
+        g.setColour(ui::line().withAlpha(named ? 0.9f : 0.4f));
+        g.drawVerticalLine((int) xOf(f), r.getY(), r.getBottom());
+        g.setColour(ui::dim());
+        if (named)
+            g.drawText(f < 1000.f ? "100 Hz" : juce::String((int) f / 1000) + " kHz", juce::Rectangle<float>(xOf(f) + 4.f, r.getBottom() - 13.f, 44.f, 13.f), juce::Justification::centredLeft);
+    }
+    for (float db : { 12.f, 6.f, 0.f, -6.f, -12.f })
+    {
+        g.setColour(ui::line().withAlpha(db == 0.f ? 1.f : 0.4f));
+        g.drawHorizontalLine((int) yOf(db), r.getX(), r.getRight());
+        g.setColour(ui::dim());
+        if (std::abs(db) != 6.f && r.getHeight() > 70.f)
+            g.drawText(db > 0.f ? "+12" : juce::String((int) db), juce::Rectangle<float>(r.getX(), yOf(db) - 13.f, 24.f, 12.f), juce::Justification::centredLeft);
     }
 
-    // Compute curve using JUCE biquad response
-    const double sr = 48000.0;
-    auto coefficients = [&](int band, float gain)
+    using C = juce::dsp::IIR::Coefficients<float>;
+    constexpr double sr = 48000.0;
+    const auto gains = gainsOf(mp);
+    juce::ReferenceCountedArray<C> bands;
+    for (size_t b = 0; b < 4; ++b)
     {
-        const float frequency = juce::jlimit(20.f, (float)sr * .45f, mp.eqFrequency[(size_t)band]);
-        const float q = mp.eqQ[(size_t)band], linearGain = std::pow(10.f, gain / 20.f);
-        return mp.eqShape[(size_t)band] == 1 ? juce::dsp::IIR::Coefficients<float>::makeLowShelf(sr, frequency, q, linearGain)
-             : mp.eqShape[(size_t)band] == 2 ? juce::dsp::IIR::Coefficients<float>::makeHighShelf(sr, frequency, q, linearGain)
-             : juce::dsp::IIR::Coefficients<float>::makePeakFilter(sr, frequency, q, linearGain);
-    };
-    auto c0 = coefficients(0, mp.eqLowGain), c1 = coefficients(1, mp.eqLowMidGain);
-    auto c2 = coefficients(2, mp.eqHiMidGain), c3 = coefficients(3, mp.eqHighGain);
-
-    juce::Path curve, fillPath;
-    const int numSteps = 75;
-    for (int i = 0; i <= numSteps; ++i)
-    {
-        const float t = (float) i / (float) numSteps;
-        const double freq = 20.0 * std::pow(1000.0, (double) t);
-        const double mag = c0->getMagnitudeForFrequency(freq, sr)
-                         * c1->getMagnitudeForFrequency(freq, sr)
-                         * c2->getMagnitudeForFrequency(freq, sr)
-                         * c3->getMagnitudeForFrequency(freq, sr);
-        const float gainDb = (float) (20.0 * std::log10(std::max(0.00001, mag)));
-        const float px = rx + t * rw;
-        const float py = juce::jlimit(ry + 1.f, ry + rh - 1.f, gainToY(gainDb));
-
-        if (i == 0)
-        {
-            curve.startNewSubPath(px, py);
-            fillPath.startNewSubPath(px, midY);
-            fillPath.lineTo(px, py);
-        }
-        else
-        {
-            curve.lineTo(px, py);
-            fillPath.lineTo(px, py);
-        }
+        const float f = juce::jlimit(20.f, (float) sr * .45f, mp.eqFrequency[b]), gain = std::pow(10.f, gains[b] / 20.f);
+        bands.add(mp.eqShape[b] == 1 ? C::makeLowShelf(sr, f, mp.eqQ[b], gain) : mp.eqShape[b] == 2 ? C::makeHighShelf(sr, f, mp.eqQ[b], gain)
+                                                                                                   : C::makePeakFilter(sr, f, mp.eqQ[b], gain));
     }
-    fillPath.lineTo(rx + rw, midY);
-    fillPath.closeSubPath();
+    juce::Path curve;
+    for (float x = r.getX(); x <= r.getRight(); x += 2.f)
+    {
+        const double f = 20.0 * std::pow(1000.0, (double) ((x - r.getX()) / r.getWidth()));
+        double magnitude = 1.0;
+        for (auto* c : bands) magnitude *= c->getMagnitudeForFrequency(f, sr);
+        const float y = juce::jlimit(r.getY(), r.getBottom(), yOf((float) (20.0 * std::log10(juce::jmax(0.00001, magnitude)))));
+        curve.isEmpty() ? curve.startNewSubPath(x, y) : curve.lineTo(x, y);
+    }
+    auto fill = curve;
+    fill.lineTo(r.getRight(), yOf(0.f));
+    fill.lineTo(r.getX(), yOf(0.f));
+    fill.closeSubPath();
+    g.setColour((mp.eqOn ? ui::accent() : ui::dim()).withAlpha(mp.eqOn ? 0.16f : 0.05f));
+    g.fillPath(fill);
+    g.setColour(mp.eqOn ? ui::accent() : ui::dim().withAlpha(0.5f));
+    g.strokePath(curve, juce::PathStrokeType(1.8f));
 
-    // Heat gradient fill
-    g.setGradientFill(juce::ColourGradient(ui::accent().withAlpha(0.35f), rx, midY,
-                                           ui::accentGlow().withAlpha(0.05f), rx, ry, false));
-    g.fillPath(fillPath);
-
-    // Glowing response curve
-    g.setColour(ui::accentHot());
-    g.strokePath(curve, juce::PathStrokeType(2.0f, juce::PathStrokeType::curved));
-
-    // Interactive band nodes
-    const auto& bandFreqs = mp.eqFrequency;
-    const float bandGains[4] = { mp.eqLowGain, mp.eqLowMidGain, mp.eqHiMidGain, mp.eqHighGain };
-    static const juce::Colour bandCols[4] = {
-        juce::Colour(0xFF00B4D8), // Low: cyan
-        juce::Colour(0xFFFFB703), // Lo-Mid: amber-gold
-        juce::Colour(0xFFFF6B00), // Hi-Mid: molten orange
-        juce::Colour(0xFFFF3366)  // High: hot pink
-    };
-
+    const int marked = activeBand >= 0 ? activeBand : hoverBand;
     for (int b = 0; b < 4; ++b)
+        ui::drawHandle(g, { xOf(mp.eqFrequency[(size_t) b]), yOf(gains[(size_t) b]) }, b == marked,
+                       ! mp.eqOn ? ui::dim().withAlpha(0.5f) : (b == marked || std::abs(gains[(size_t) b]) > 0.05f ? ui::accentHot() : ui::dim()), juce::String(b + 1));
+    g.setFont(uiFont(11.f));
+    if (! mp.eqOn || marked >= 0)
     {
-        float nx = freqToX(bandFreqs[b]);
-        float ny = gainToY(bandGains[b]);
-        auto nodeR = juce::Rectangle<float>(nx - 4.5f, ny - 4.5f, 9.f, 9.f);
-
-        g.setColour(bandCols[b].withAlpha(0.35f));
-        g.fillEllipse(nodeR.expanded(3.f));
-        g.setColour(bandCols[b]);
-        g.fillEllipse(nodeR);
-        g.setColour(juce::Colours::white);
-        g.fillEllipse(nodeR.reduced(2.f));
+        g.setColour(ui::txt());
+        g.drawText(! mp.eqOn ? juce::String("EQ is off")
+                             : ui::hertzText(mp.eqFrequency[(size_t) marked]) + "   " + ValueText::signedNumber(gains[(size_t) marked], 1) + " dB   Q "
+                                   + ValueText::number(mp.eqQ[(size_t) marked], 2),
+                   r, juce::Justification::topRight);
     }
 }
 
-void MasterEQGraphView::mouseDown(const juce::MouseEvent& e)
+int MasterEQGraphView::bandAt(juce::Point<float> p) const
 {
     const auto mp = proc.modulatedMasterParams();
-    if (! mp.eqOn) return;
-
-    auto bounds = getLocalBounds().toFloat().reduced(2.f);
-    const float rx = bounds.getX() + 6.f;
-    const float rw = bounds.getWidth() - 12.f;
-    const float rh = bounds.getHeight() - 12.f;
-    const float midY = bounds.getY() + 6.f + rh * 0.5f;
-
-    auto freqToX = [&](double f) { return rx + (float) ((std::log10(f / 20.0) / 3.0) * rw); };
-    auto gainToY = [&](float gDb) { return midY - (gDb / 15.f) * (rh * 0.44f); };
-
-    const auto& bandFreqs = mp.eqFrequency;
-    const float bandGains[4] = { mp.eqLowGain, mp.eqLowMidGain, mp.eqHiMidGain, mp.eqHighGain };
-
-    activeBand = -1;
-    float bestDist = 20.f;
+    if (! mp.eqOn)
+        return -1;
+    const auto gains = gainsOf(mp);
+    int best = -1;
+    float nearest = 20.f;
     for (int b = 0; b < 4; ++b)
-    {
-        float nx = freqToX(bandFreqs[b]);
-        float ny = gainToY(bandGains[b]);
-        float d = std::hypot(e.position.x - nx, e.position.y - ny);
-        if (d < bestDist)
+        if (const float d = p.getDistanceFrom({ xOf(mp.eqFrequency[(size_t) b]), yOf(gains[(size_t) b]) }); d < nearest)
         {
-            bestDist = d;
-            activeBand = b;
+            nearest = d;
+            best = b;
         }
-    }
+    return best;
+}
+
+void MasterEQGraphView::setBand(int band, float frequency, float gain)
+{
+    auto& mp = proc.getAuxManager().masterParams;
+    float* gains[] = { &mp.eqLowGain, &mp.eqLowMidGain, &mp.eqHiMidGain, &mp.eqHighGain };
+    mp.eqFrequency[(size_t) band] = frequency;
+    *gains[band] = gain;
+    if (onBandFrequencyChanged) onBandFrequencyChanged(band, frequency);
+    if (onBandGainChanged) onBandGainChanged(band, gain);
+    repaint();
+}
+
+void MasterEQGraphView::mouseMove(const juce::MouseEvent& e)
+{
+    const int b = bandAt(e.position);
+    setMouseCursor(b >= 0 ? juce::MouseCursor::PointingHandCursor : juce::MouseCursor::NormalCursor);
+    if (b != hoverBand) { hoverBand = b; repaint(); }
+}
+
+void MasterEQGraphView::mouseExit(const juce::MouseEvent&) { hoverBand = -1; repaint(); }
+
+void MasterEQGraphView::mouseDown(const juce::MouseEvent& e)
+{
+    activeBand = bandAt(e.position);
+    repaint();
 }
 
 void MasterEQGraphView::mouseDrag(const juce::MouseEvent& e)
 {
     if (activeBand < 0) return;
-    auto bounds = getLocalBounds().toFloat().reduced(2.f);
-    const float rh = bounds.getHeight() - 12.f;
-    const float midY = bounds.getY() + 6.f + rh * 0.5f;
-
-    float newGain = - (e.position.y - midY) / (rh * 0.44f) * 15.f;
-    newGain = juce::jlimit(-12.f, 12.f, newGain);
-
-    auto& mp = proc.getAuxManager().masterParams;
-    const float normalizedX = juce::jlimit(0.f, 1.f, (e.position.x - bounds.getX() - 6.f) / (bounds.getWidth() - 12.f));
-    const float frequency = 20.f * std::pow(1000.f, normalizedX);
-    mp.eqFrequency[(size_t)activeBand] = frequency;
-    if (onBandFrequencyChanged) onBandFrequencyChanged(activeBand, frequency);
-    if (activeBand == 0) mp.eqLowGain = newGain;
-    else if (activeBand == 1) mp.eqLowMidGain = newGain;
-    else if (activeBand == 2) mp.eqHiMidGain = newGain;
-    else if (activeBand == 3) mp.eqHighGain = newGain;
-
-    if (onBandGainChanged)
-        onBandGainChanged(activeBand, newGain);
-
-    repaint();
+    const auto r = plot();
+    setBand(activeBand, 20.f * std::pow(1000.f, juce::jlimit(0.f, 1.f, (e.position.x - r.getX()) / r.getWidth())),
+            juce::jlimit(-12.f, 12.f, (r.getCentreY() - e.position.y) / (r.getHeight() * 0.44f) * 15.f));
 }
 
 void MasterEQGraphView::mouseUp(const juce::MouseEvent&)
 {
     activeBand = -1;
+    repaint();
+}
+
+void MasterEQGraphView::mouseDoubleClick(const juce::MouseEvent& e)
+{
+    if (const int b = bandAt(e.position); b >= 0)
+        setBand(b, proc.getAuxManager().masterParams.eqFrequency[(size_t) b], 0.f);
+}
+
+void MasterEQGraphView::mouseWheelMove(const juce::MouseEvent& e, const juce::MouseWheelDetails& wheel)
+{
+    const int b = bandAt(e.position);
+    if (b < 0)
+        return;
+    auto& q = proc.getAuxManager().masterParams.eqQ[(size_t) b];
+    q = juce::jlimit(0.1f, 12.f, q * std::pow(2.f, wheel.deltaY * (wheel.isReversed ? -1.f : 1.f) * 1.5f));
+    if (onBandQChanged) onBandQChanged(b, q);
+    repaint();
 }
 
 // ---------------------------------------------------------------------------
-// Hardware-Style VCA Gain Reduction (GR) Meter
+// Master compressor
 // ---------------------------------------------------------------------------
 CompGRMeter::CompGRMeter(Forge64Processor& processor)
     : proc(processor)
 {
+    setTooltip("Drag the knee sideways for the threshold, and the right end of the line down for a higher ratio. The bar shows how much it turns down.");
+}
+
+void CompGRMeter::refresh()
+{
+    const float now = fingerprint(proc.modulatedMasterParams()) + 1000.f * std::round(proc.getAuxManager().getMasterCompGR() * 10.f);
+    if (! juce::approximatelyEqual(now, shown)) { shown = now; repaint(); }
 }
 
 void CompGRMeter::paint(juce::Graphics& g)
 {
-    auto r = getLocalBounds().toFloat().reduced(2.f);
-    g.setColour(juce::Colour(0xFF100C0B)); g.fillRoundedRectangle(r, 4.f);
-    g.setColour(ui::line()); g.drawRoundedRectangle(r, 4.f, 1.f);
+    ui::drawWell(g, getLocalBounds().toFloat());
+    const auto r = plot();
     const auto mp = proc.modulatedMasterParams();
-    auto plot = r.reduced(10.f, 6.f); plot.removeFromBottom(26.f);
-    auto x = [&](float db) { return plot.getX() + (db + 40.f) / 40.f * plot.getWidth(); };
-    auto y = [&](float db) { return plot.getBottom() - (db + 40.f) / 40.f * plot.getHeight(); };
-    for (float db : {-30.f, -20.f, -10.f})
+    g.setFont(uiFont(10.f));
+    for (float db : { -30.f, -20.f, -10.f })
     {
-        g.setColour(ui::line().withAlpha(.35f));
-        g.drawLine(x(db), plot.getY(), x(db), plot.getBottom());
-        g.drawLine(plot.getX(), y(db), plot.getRight(), y(db));
+        g.setColour(ui::line().withAlpha(0.7f));
+        g.drawVerticalLine((int) xOf(db), r.getY(), r.getBottom());
+        g.drawHorizontalLine((int) yOf(db), r.getX(), r.getRight());
+        g.setColour(ui::dim());
+        g.drawText(juce::String((int) db), juce::Rectangle<float>(xOf(db) + 3.f, r.getBottom() - 13.f, 30.f, 12.f), juce::Justification::centredLeft);
     }
-    g.setColour(ui::dim().withAlpha(.3f)); g.drawLine(x(-40.f),y(-40.f),x(0.f),y(0.f));
-    juce::Path curve;
-    for (int k = 0; k <= 160; ++k)
+    const juce::Point<float> start { xOf(-40.f), yOf(-40.f) }, unity { xOf(0.f), yOf(0.f) };
+    const juce::Point<float> knee { xOf(mp.compThresh), yOf(mp.compThresh) }, end { xOf(0.f), yOf(mp.compThresh - mp.compThresh / mp.compRatio) };
+    g.setColour(ui::steel());
+    const float dashes[2] = { 4.f, 4.f };
+    g.drawDashedLine({ start, unity }, dashes, 2, 1.f);
+    juce::Path wedge, curve;
+    wedge.addTriangle(knee, unity, end);
+    g.setColour((mp.compOn ? ui::accent() : ui::dim()).withAlpha(mp.compOn ? 0.16f : 0.05f));
+    g.fillPath(wedge);
+    curve.startNewSubPath(start);
+    curve.lineTo(knee);
+    curve.lineTo(end);
+    g.setColour(mp.compOn ? ui::accent() : ui::dim().withAlpha(0.6f));
+    g.strokePath(curve, juce::PathStrokeType(1.8f));
+    const auto handle = mp.compOn ? ui::accentHot() : ui::dim();
+    ui::drawHandle(g, knee, dragging == 1, handle);
+    ui::drawHandle(g, end.translated(-2.f, 0.f), dragging == 2, handle);
+
+    auto meter = getLocalBounds().toFloat().reduced(8.f, 5.f).removeFromBottom(14.f);
+    const float reduction = mp.compOn ? juce::jlimit(0.f, 18.f, proc.getAuxManager().getMasterCompGR()) : 0.f;
+    g.setFont(uiFont(10.5f));
+    g.setColour(ui::dim());
+    if (! mp.compOn)
     {
-        const float input = -40.f + k * .25f;
-        const float output = mp.compOn && input > mp.compThresh ? mp.compThresh + (input-mp.compThresh) / mp.compRatio : input;
-        if (k == 0) curve.startNewSubPath(x(input),y(output)); else curve.lineTo(x(input),y(output));
+        g.drawText("Compressor is off", meter, juce::Justification::centredLeft);
+        return;
     }
-    g.setColour(mp.compOn ? ui::accentHot() : ui::dim()); g.strokePath(curve,juce::PathStrokeType(2.f));
-    g.setColour(ui::accent()); g.fillEllipse(x(mp.compThresh)-3.f,y(mp.compThresh)-3.f,6.f,6.f);
-    auto meter = r.removeFromBottom(22.f).reduced(8.f,3.f);
-    const float gr = mp.compOn ? juce::jlimit(0.f,16.f,proc.getAuxManager().getMasterCompGR()) : 0.f;
-    g.setFont(uiFont(9.f,true)); g.setColour(ui::dim());
-    g.drawText(mp.compOn ? "GR" : "BYPASS",meter.removeFromLeft(48.f),juce::Justification::centredLeft);
-    g.drawText(juce::String(-gr,1)+" dB",meter.removeFromRight(50.f),juce::Justification::centredRight);
-    g.setColour(ui::line()); g.fillRoundedRectangle(meter,2.f);
-    g.setColour(ui::accent()); g.fillRoundedRectangle(meter.withWidth(meter.getWidth()*gr/16.f),2.f);
+    g.drawText("Reduction", meter.removeFromLeft(58.f), juce::Justification::centredLeft);
+    g.drawText((reduction < 0.05f ? juce::String("0.0") : "-" + juce::String(reduction, 1)) + " dB", meter.removeFromRight(52.f), juce::Justification::centredRight);
+    meter = meter.withSizeKeepingCentre(meter.getWidth(), 6.f);
+    g.setColour(ui::line());
+    g.fillRoundedRectangle(meter, 3.f);
+    g.setColour(ui::accent());
+    g.fillRoundedRectangle(meter.withWidth(meter.getWidth() * reduction / 18.f), 3.f);
+}
+
+void CompGRMeter::mouseDown(const juce::MouseEvent& e)
+{
+    const auto& mp = proc.getAuxManager().masterParams;
+    dragging = 0;
+    if (e.mods.isPopupMenu() || ! mp.compOn)
+        return;
+    if (e.position.getDistanceFrom({ xOf(0.f), yOf(mp.compThresh - mp.compThresh / mp.compRatio) }) < 16.f && mp.compThresh < -1.f)
+        dragging = 2;
+    else if (std::abs(e.position.x - xOf(mp.compThresh)) < 18.f)
+        dragging = 1;
+    repaint();
+}
+
+void CompGRMeter::mouseDrag(const juce::MouseEvent& e)
+{
+    auto& mp = proc.getAuxManager().masterParams;
+    const auto r = plot();
+    if (dragging == 1)
+        mp.compThresh = juce::jlimit(-40.f, 0.f, -40.f + 40.f * (e.position.x - r.getX()) / r.getWidth());
+    else if (dragging == 2)
+        mp.compRatio = juce::jlimit(1.f, 20.f, -mp.compThresh / juce::jmax(0.01f, -40.f + 40.f * (r.getBottom() - e.position.y) / r.getHeight() - mp.compThresh));
+    else
+        return;
+    if (onChanged) onChanged();
+    repaint();
+}
+
+void CompGRMeter::mouseUp(const juce::MouseEvent&)
+{
+    dragging = 0;
+    repaint();
 }
 
 // ---------------------------------------------------------------------------
-// Stereo L/R Output Peak Meter with Clip Detection
+// Output meter
 // ---------------------------------------------------------------------------
 MasterPeakMeter::MasterPeakMeter(Forge64Processor& processor)
     : proc(processor)
 {
+    setTooltip("The level that leaves the plugin, left and right, and the highest peak so far. Click to start measuring again.");
+}
+
+void MasterPeakMeter::refresh()
+{
+    const float l = proc.getMasterPeakL(), r = proc.getMasterPeakR();
+    const bool lights = clipHoldL > 0 || clipHoldR > 0;
+    if (l >= 1.f) clipHoldL = 45; else if (clipHoldL > 0) --clipHoldL;
+    if (r >= 1.f) clipHoldR = 45; else if (clipHoldR > 0) --clipHoldR;
+    const bool changed = std::abs(l - shownL) > 0.0005f || std::abs(r - shownR) > 0.0005f || lights != (clipHoldL > 0 || clipHoldR > 0);
+    if (! changed)
+        return;
+    shownL = l;
+    shownR = r;
+    highest = juce::jmax(highest, l, r);
+    repaint();
 }
 
 void MasterPeakMeter::paint(juce::Graphics& g)
 {
-    auto r = getLocalBounds().toFloat().reduced(2.f);
-    g.setColour(juce::Colour(0xFF100C0B));
-    g.fillRoundedRectangle(r, 4.f);
-    g.setColour(ui::line().withAlpha(0.6f));
-    g.drawRoundedRectangle(r, 4.f, 1.0f);
-
-    const float pkL = proc.getMasterPeakL();
-    const float pkR = proc.getMasterPeakR();
-
-    if (pkL >= 1.0f) clipHoldL = 30; else if (clipHoldL > 0) --clipHoldL;
-    if (pkR >= 1.0f) clipHoldR = 30; else if (clipHoldR > 0) --clipHoldR;
-
-    // Header Clip LEDs
-    const float barW = (r.getWidth() - 14.f) * 0.5f;
-    auto clipL = juce::Rectangle<float>(r.getX() + 4.f, r.getY() + 4.f, barW, 6.f);
-    auto clipR = juce::Rectangle<float>(r.getX() + 10.f + barW, r.getY() + 4.f, barW, 6.f);
-
-    g.setColour(clipHoldL > 0 ? juce::Colour(0xFFFF2200) : juce::Colour(0xFF3A1212));
-    g.fillRoundedRectangle(clipL, 1.5f);
-    g.setColour(clipHoldR > 0 ? juce::Colour(0xFFFF2200) : juce::Colour(0xFF3A1212));
-    g.fillRoundedRectangle(clipR, 1.5f);
-
-    // Channel meter bars
-    const float meterY = r.getY() + 14.f;
-    const float meterH = r.getHeight() - 36.f;
-
-    auto slotL = juce::Rectangle<float>(r.getX() + 4.f, meterY, barW, meterH);
-    auto slotR = juce::Rectangle<float>(r.getX() + 10.f + barW, meterY, barW, meterH);
-    g.setColour(juce::Colour(0xFF1A1312));
-    g.fillRoundedRectangle(slotL, 2.f);
-    g.fillRoundedRectangle(slotR, 2.f);
-
-    auto dbToFrac = [](float val) -> float
+    ui::drawWell(g, getLocalBounds().toFloat());
+    auto r = getLocalBounds().toFloat().reduced(6.f, 5.f);
+    const auto text = r.removeFromBottom(13.f);
+    r.removeFromBottom(2.f);
+    const float width = (r.getWidth() - 4.f) * 0.5f;
+    const auto position = [](float v) { return v <= 0.001f ? 0.f : juce::jlimit(0.f, 1.f, (20.f * std::log10(v) + 48.f) / 51.f); };
+    const float levels[] = { shownL, shownR };
+    const bool clipped[] = { clipHoldL > 0, clipHoldR > 0 };
+    for (int c = 0; c < 2; ++c)
     {
-        if (val <= 0.0039f) return 0.f; // below -48 dB
-        float db = 20.f * std::log10(val);
-        return juce::jlimit(0.f, 1.f, (db + 48.f) / 51.f);
-    };
-
-    const float fracL = dbToFrac(pkL);
-    const float fracR = dbToFrac(pkR);
-
-    // Segmented LED rendering
-    const int numSegments = 24;
-    const float segH = (meterH - (numSegments - 1) * 1.5f) / (float) numSegments;
-
-    for (int s = 0; s < numSegments; ++s)
-    {
-        const float segFrac = (float) (s + 1) / (float) numSegments;
-        const float sy = meterY + meterH - (s + 1) * (segH + 1.5f);
-
-        juce::Colour segCol;
-        if (segFrac > 0.94f)      segCol = juce::Colour(0xFFFF3300); // Clip red (>0dB)
-        else if (segFrac > 0.85f) segCol = juce::Colour(0xFFFF7300); // Hot orange (-2dB..0dB)
-        else if (segFrac > 0.65f) segCol = juce::Colour(0xFFFFD166); // Amber (-12dB..-2dB)
-        else                      segCol = juce::Colour(0xFF00B4D8); // Cyan/Ice (<-12dB)
-
-        if (fracL >= segFrac)
+        auto bar = r.withWidth(width).withX(r.getX() + (float) c * (width + 4.f));
+        g.setColour(clipped[c] ? juce::Colour(0xFFC25A50) : ui::line());
+        g.fillRoundedRectangle(bar.removeFromTop(4.f), 1.5f);
+        bar.removeFromTop(2.f);
+        g.setColour(ui::panelHi());
+        g.fillRoundedRectangle(bar, 2.f);
+        const float at = position(levels[c]);
+        if (at > 0.f)
         {
-            g.setColour(segCol);
-            g.fillRoundedRectangle(slotL.getX(), sy, barW, segH, 1.f);
+            g.setGradientFill(juce::ColourGradient(juce::Colour(0xFF8FAE7A), bar.getX(), bar.getBottom(), ui::accent(), bar.getX(), bar.getY(), false));
+            g.fillRoundedRectangle(bar.withTop(bar.getBottom() - at * bar.getHeight()), 2.f);
         }
-        if (fracR >= segFrac)
-        {
-            g.setColour(segCol);
-            g.fillRoundedRectangle(slotR.getX(), sy, barW, segH, 1.f);
-        }
+        g.setColour(ui::well()); // 0 dB
+        g.fillRect(bar.getX(), bar.getBottom() - position(1.f) * bar.getHeight(), width, 1.f);
     }
-
-    // Numeric readout at bottom
-    float maxPk = juce::jmax(pkL, pkR);
-    float maxDb = maxPk > 0.0001f ? 20.f * std::log10(maxPk) : -60.f;
-    g.setFont(uiFont(9.f, true));
-    g.setColour(maxDb > 0.f ? juce::Colour(0xFFFF3300) : (maxDb > -12.f ? ui::accentHot() : ui::dim()));
-    g.drawText(maxDb < -48.f ? "-inf" : juce::String(maxDb, 1),
-               (int) r.getX(), (int) (r.getBottom() - 18.f), (int) r.getWidth(), 16, juce::Justification::centred);
+    const float db = highest > 0.0001f ? 20.f * std::log10(highest) : -100.f;
+    g.setFont(uiFont(10.f));
+    g.setColour(db > 0.f ? juce::Colour(0xFFC25A50) : ui::dim());
+    g.drawText(db < -60.f ? juce::String("-inf") : ValueText::number(db, 1), text.expanded(5.f, 0.f), juce::Justification::centred);
 }
-
-// ---------------------------------------------------------------------------
-// Content Component
-// ---------------------------------------------------------------------------
-class MixerFXPage::Content : public juce::Component
-{
-public:
-    explicit Content(MixerFXPage& o) : owner(o) {}
-    void paint(juce::Graphics& g) override
-    {
-        g.fillAll(ui::bg());
-
-        // Aux chassis card
-        auto auxArea = juce::Rectangle<float>(8.f, 8.f, (float) getWidth() - 16.f, 342.f);
-        ui::drawForgedPlate(g, auxArea, 6.f, false);
-
-        // Master Bus chassis card
-        auto masterArea = juce::Rectangle<float>(8.f, 354.f, (float) getWidth() - 16.f, (float) getHeight() - 362.f);
-        ui::drawForgedPlate(g, masterArea, 6.f, false);
-    }
-    MixerFXPage& owner;
-};
 
 // ---------------------------------------------------------------------------
 // Aux Channel Strip
@@ -384,18 +339,16 @@ public:
 MixerFXPage::AuxStrip::AuxStrip(MixerFXPage& owner, int auxIndex)
     : page(owner), idx(auxIndex)
 {
-    const auto col = getAuxThemeColour(idx);
-
-    titleLabel = ui::makeLabel("AUX " + juce::String(idx + 1), 13.f, col);
-    titleLabel->setFont(uiFont(13.f, true));
-    addAndMakeVisible(titleLabel.get());
-
-    enableBtn = std::make_unique<juce::ToggleButton>("ON");
+    enableBtn = std::make_unique<juce::ToggleButton>("AUX " + juce::String(idx + 1));
+    enableBtn->setTooltip("Switches this effect on or off. Pads reach it through their AUX " + juce::String(idx + 1) + " knob (Pad Edit page).");
     ui::styleToggle(*enableBtn);
     enableBtn->setToggleState(page.proc.getAuxManager().auxParams[idx].enabled, juce::dontSendNotification);
     enableBtn->onClick = [this]
     {
         page.proc.getAuxManager().auxParams[idx].enabled = enableBtn->getToggleState();
+        for (auto* k : { p1Knob.get(), p2Knob.get(), p3Knob.get(), p4Knob.get(), returnKnob.get(), panKnob.get() })
+            k->setFaint(! enableBtn->getToggleState());
+        repaint();
     };
     addAndMakeVisible(enableBtn.get());
 
@@ -411,14 +364,19 @@ MixerFXPage::AuxStrip::AuxStrip(MixerFXPage& owner, int auxIndex)
         page.proc.getAuxManager().auxParams[idx].fxType = type;
         updateLabels(type);
     };
+    fxCombo->setTooltip("The effect of this aux bus.");
     addAndMakeVisible(fxCombo.get());
 
     auto makeAuxKnob = [&](std::unique_ptr<ModRingKnob>& knob, const char* name, float def,
                            float minV, float maxV, std::function<void(float)> onChange)
     {
         knob = std::make_unique<ModRingKnob>("aux" + juce::String(idx) + "_" + juce::String(name), name, page.svcs);
-        knob->setRange(minV, maxV, 0.01);
+        knob->setRange(minV, maxV, 0.001);
         knob->setValue(def, juce::dontSendNotification);
+        const juce::String which(name);
+        knob->setDoubleClickReturnValue(true, which == "RETURN" ? 0.8 : which == "PAN" ? 0.0 : 0.5);
+        if (which == "RETURN") knob->setHelp("How loud the effect comes back into the mix.");
+        if (which == "PAN") knob->setHelp("Where the effect sits between left and right.");
         knob->onValueChange = [kPtr = knob.get(), onChange] { onChange((float) kPtr->getValue()); };
         addAndMakeVisible(knob.get());
     };
@@ -427,17 +385,14 @@ MixerFXPage::AuxStrip::AuxStrip(MixerFXPage& owner, int auxIndex)
     makeAuxKnob(p1Knob, "P1", p.p1, 0.f, 1.f, [this](float v)
     {
         page.proc.getAuxManager().auxParams[idx].p1 = v;
-        if (p1Knob) p1Knob->repaint();
     });
     makeAuxKnob(p2Knob, "P2", p.p2, 0.f, 1.f, [this](float v)
     {
         page.proc.getAuxManager().auxParams[idx].p2 = v;
-        if (p2Knob) p2Knob->repaint();
     });
     makeAuxKnob(p3Knob, "P3", p.p3, 0.f, 1.f, [this](float v)
     {
         page.proc.getAuxManager().auxParams[idx].p3 = v;
-        if (p3Knob) p3Knob->repaint();
     });
     makeAuxKnob(p4Knob, "P4", p.p4, 0.f, 1.f, [this](float v)
     {
@@ -445,25 +400,17 @@ MixerFXPage::AuxStrip::AuxStrip(MixerFXPage& owner, int auxIndex)
         const int type = page.proc.getAuxManager().auxParams[idx].fxType;
         if (type == AUX_FX_DELAY || type == AUX_FX_PINGPONG)
         {
-            const bool sync = (v >= 0.5f);
-            if (p1Knob)
-            {
-                p1Knob->setLabel(sync ? "DIVISION" : "TIME");
-                p1Knob->repaint();
-            }
+            p1Knob->setLabel(v >= 0.5f ? "DIVISION" : "TIME");
         }
-        if (p4Knob) p4Knob->repaint();
     });
 
     makeAuxKnob(returnKnob, "RETURN", p.returnLevel, 0.f, 1.5f, [this](float v)
     {
         page.proc.getAuxManager().auxParams[idx].returnLevel = v;
-        if (returnKnob) returnKnob->repaint();
     });
     makeAuxKnob(panKnob, "PAN", p.returnPan, -1.f, 1.f, [this](float v)
     {
         page.proc.getAuxManager().auxParams[idx].returnPan = v;
-        if (panKnob) panKnob->repaint();
     });
 
     p1Knob->textFromValueFunction = [this](double v)
@@ -492,7 +439,7 @@ MixerFXPage::AuxStrip::AuxStrip(MixerFXPage& owner, int auxIndex)
     };
     panKnob->textFromValueFunction = [](double v)
     {
-        return formatAuxReturnPan((float) v);
+        return ValueText::write(ValueText::Unit::Pan, (float) v);
     };
 
     delayModeCombo = std::make_unique<juce::ComboBox>();
@@ -501,188 +448,74 @@ MixerFXPage::AuxStrip::AuxStrip(MixerFXPage& owner, int auxIndex)
     for (int k = 0; k < 7; ++k) delayModeCombo->addItem(modes[k], k + 1);
     delayModeCombo->setSelectedId(p.delayMode + 1, juce::dontSendNotification);
     delayModeCombo->onChange = [this] { page.proc.getAuxManager().auxParams[idx].delayMode = delayModeCombo->getSelectedId() - 1; };
+    delayModeCombo->setTooltip("How the left and right echoes relate: ping-pong, several taps, or the right side at a fraction of the left one's time.");
     addAndMakeVisible(delayModeCombo.get());
     updateLabels(p.fxType);
+    enableBtn->onClick();
 }
 
 void MixerFXPage::AuxStrip::updateLabels(int fxType)
 {
     auto& p = page.proc.getAuxManager().auxParams[idx];
     delayModeCombo->setVisible(fxType == AUX_FX_DELAY);
-    if (fxType == AUX_FX_DELAY || fxType == AUX_FX_PINGPONG)
-        p4Knob->setRange(0.0, 1.0, 1.0);
-    else
-        p4Knob->setRange(0.0, 1.0, 0.01);
+    const bool delay = fxType == AUX_FX_DELAY || fxType == AUX_FX_PINGPONG;
+    p4Knob->setRange(0.0, 1.0, delay ? 1.0 : 0.001);
+    p4Knob->setDoubleClickReturnValue(true, delay ? 0.0 : 0.5);
+    const auto names = auxFxKnobs(fxType, p.p4 >= 0.5f);
+    ModRingKnob* knobs[] = { p1Knob.get(), p2Knob.get(), p3Knob.get(), p4Knob.get() };
+    for (int i = 0; i < 4; ++i)
+        knobs[i]->setLabel(names[(size_t) i]);
+    resized();
+}
 
-    switch (fxType)
-    {
-        case AUX_FX_REVERB:
-            if (p1Knob) p1Knob->setLabel("SIZE");
-            if (p2Knob) p2Knob->setLabel("DAMP");
-            if (p3Knob) p3Knob->setLabel("PRE-DLY");
-            if (p4Knob) p4Knob->setLabel("WIDTH");
-            break;
-        case AUX_FX_DELAY:
-            if (p1Knob) p1Knob->setLabel(p.p4 >= 0.5f ? "DIVISION" : "TIME");
-            if (p2Knob) p2Knob->setLabel("FEEDBACK");
-            if (p3Knob) p3Knob->setLabel("HI-DAMP");
-            if (p4Knob) p4Knob->setLabel("SYNC");
-            break;
-        case AUX_FX_DRIVE:
-            if (p1Knob) p1Knob->setLabel("DRIVE");
-            if (p2Knob) p2Knob->setLabel("TONE");
-            if (p3Knob) p3Knob->setLabel("BIAS");
-            if (p4Knob) p4Knob->setLabel("MIX");
-            break;
-        case AUX_FX_CHORUS:
-        case AUX_FX_FLANGER:
-        case AUX_FX_PHASER:
-            if (p1Knob) p1Knob->setLabel("RATE");
-            if (p2Knob) p2Knob->setLabel("DEPTH");
-            if (p3Knob) p3Knob->setLabel("FEEDBACK");
-            if (p4Knob) p4Knob->setLabel("MIX");
-            break;
-        case AUX_FX_COMP:
-            if (p1Knob) p1Knob->setLabel("THRESH");
-            if (p2Knob) p2Knob->setLabel("RATIO");
-            if (p3Knob) p3Knob->setLabel("ATTACK");
-            if (p4Knob) p4Knob->setLabel("RELEASE");
-            break;
-        case AUX_FX_FILTER:
-            if (p1Knob) p1Knob->setLabel("CUTOFF");
-            if (p2Knob) p2Knob->setLabel("RESO");
-            if (p3Knob) p3Knob->setLabel("MODE");
-            if (p4Knob) p4Knob->setLabel("DRIVE");
-            break;
-        case AUX_FX_PLATE:
-            if (p1Knob) p1Knob->setLabel("DECAY");
-            if (p2Knob) p2Knob->setLabel("SIZE");
-            if (p3Knob) p3Knob->setLabel("DAMP");
-            if (p4Knob) p4Knob->setLabel("DIFFUSE");
-            break;
-        case AUX_FX_PINGPONG:
-            if (p1Knob) p1Knob->setLabel(p.p4 >= 0.5f ? "DIVISION" : "TIME");
-            if (p2Knob) p2Knob->setLabel("FEEDBACK");
-            if (p3Knob) p3Knob->setLabel("HI-DAMP");
-            if (p4Knob) p4Knob->setLabel("SYNC");
-            break;
-        case AUX_FX_GATED_VERB:
-            if (p1Knob) p1Knob->setLabel("GATE TIME");
-            if (p2Knob) p2Knob->setLabel("DENSITY");
-            if (p3Knob) p3Knob->setLabel("TONE");
-            if (p4Knob) p4Knob->setLabel("WIDTH");
-            break;
-        case AUX_FX_TUBE:
-            if (p1Knob) p1Knob->setLabel("DRIVE");
-            if (p2Knob) p2Knob->setLabel("BIAS");
-            if (p3Knob) p3Knob->setLabel("WARMTH");
-            if (p4Knob) p4Knob->setLabel("MIX");
-            break;
-        case AUX_FX_PITCH:
-            if (p1Knob) p1Knob->setLabel("PITCH");
-            if (p2Knob) p2Knob->setLabel("FINE");
-            if (p3Knob) p3Knob->setLabel("FEEDBACK");
-            if (p4Knob) p4Knob->setLabel("MIX");
-            break;
-        case AUX_FX_SPRING:
-            if (p1Knob) p1Knob->setLabel("TENSION");
-            if (p2Knob) p2Knob->setLabel("BOING");
-            if (p3Knob) p3Knob->setLabel("TONE");
-            if (p4Knob) p4Knob->setLabel("MIX");
-            break;
-        default:
-            if (p1Knob) p1Knob->setLabel("PARAM 1");
-            if (p2Knob) p2Knob->setLabel("PARAM 2");
-            if (p3Knob) p3Knob->setLabel("PARAM 3");
-            if (p4Knob) p4Knob->setLabel("PARAM 4");
-            break;
-    }
-
-    if (p1Knob) p1Knob->repaint();
-    if (p2Knob) p2Knob->repaint();
-    if (p3Knob) p3Knob->repaint();
-    if (p4Knob) p4Knob->repaint();
+void MixerFXPage::AuxStrip::refresh()
+{
+    const float level = enableBtn->getToggleState() ? std::sqrt(juce::jlimit(0.f, 1.2f, page.proc.getAuxManager().getAuxMeter(idx)) / 1.2f) : 0.f;
+    if (std::abs(level - shownLevel) < 0.004f)
+        return;
+    shownLevel = level;
+    repaint(meterArea());
 }
 
 void MixerFXPage::AuxStrip::paint(juce::Graphics& g)
 {
-    auto r = getLocalBounds().toFloat().reduced(2.f);
-    ui::drawForgedPlate(g, r, 4.f, false);
+    ui::drawForgedPlate(g, getLocalBounds().toFloat().reduced(0.5f), 6.f);
+    const auto colour = enableBtn->getToggleState() ? auxColour(idx) : ui::steel();
+    g.setColour(colour);
+    g.fillRoundedRectangle(10.f, 0.f, (float) getWidth() - 20.f, 2.f, 1.f);
 
-    const auto col = getAuxThemeColour(idx);
-
-    // Top color strip
-    g.setColour(col);
-    g.fillRoundedRectangle(r.getX() + 2.f, r.getY() + 2.f, r.getWidth() - 4.f, 3.f, 1.5f);
-
-    // Active status LED
-    const bool on = enableBtn->getToggleState();
-    auto ledR = juce::Rectangle<float>(r.getRight() - 20.f, r.getY() + 10.f, 8.f, 8.f);
-    if (on)
-    {
-        g.setColour(col.withAlpha(0.85f));
-        g.fillEllipse(ledR.expanded(2.f));
-        g.setColour(juce::Colours::white);
-        g.fillEllipse(ledR.reduced(1.f));
-    }
-    else
-    {
-        g.setColour(ui::panelHi().darker(0.3f));
-        g.fillEllipse(ledR);
-    }
-
-    // Section line above Return / Pan
-    const float divY = 216.f;
-    g.setColour(ui::line().withAlpha(0.5f));
-    g.drawHorizontalLine((int) divY, r.getX() + 8.f, r.getRight() - 8.f);
-    g.setFont(uiFont(9.f));
-    g.setColour(ui::dim().withAlpha(0.6f));
-    g.drawText("RETURN BUS", (int) r.getX() + 10, (int) divY + 2, 70, 10, juce::Justification::left);
-
-    // Live Return Level Meter Bar (on the right of pan knob)
-    const float meterX = r.getRight() - 14.f;
-    const float meterY = 228.f;
-    const float meterW = 8.f;
-    const float meterH = 68.f;
-
-    auto slotR = juce::Rectangle<float>(meterX, meterY, meterW, meterH);
-    g.setColour(juce::Colour(0xFF120E0D));
-    g.fillRoundedRectangle(slotR, 2.f);
-    g.setColour(ui::line().withAlpha(0.4f));
-    g.drawRoundedRectangle(slotR, 2.f, 1.f);
-
-    if (on)
-    {
-        const float rawVal = page.proc.getAuxManager().getAuxMeter(idx);
-        const float lvl = std::sqrt(juce::jlimit(0.f, 1.5f, rawVal) / 1.2f);
-        const float barH = juce::jlimit(0.f, meterH, lvl * meterH);
-        if (barH > 1.f)
-        {
-            auto fillR = juce::Rectangle<float>(meterX, meterY + meterH - barH, meterW, barH);
-            g.setGradientFill(juce::ColourGradient(col, meterX, meterY + meterH,
-                                                   ui::accentHot(), meterX, meterY, false));
-            g.fillRoundedRectangle(fillR, 1.5f);
-        }
-    }
+    const auto slot = meterArea().toFloat();
+    g.setColour(ui::well());
+    g.fillRoundedRectangle(slot, 2.5f);
+    g.setColour(colour);
+    g.fillRoundedRectangle(slot.withTop(slot.getBottom() - shownLevel * slot.getHeight()), 2.5f);
 }
 
 void MixerFXPage::AuxStrip::resized()
 {
-    const int w = getWidth();
-    titleLabel->setBounds(10, 8, 70, 20);
-    enableBtn->setBounds(84, 8, 45, 20);
-    fxCombo->setBounds(10, 32, w - 20, 24);
-    delayModeCombo->setBounds(10, 302, w - 20, 24);
-
-    const int kw = (w - 24) / 2;
-    p1Knob->setBounds(8, 62, kw, 74);
-    p2Knob->setBounds(12 + kw, 62, kw, 74);
-    p3Knob->setBounds(8, 138, kw, 74);
-    p4Knob->setBounds(12 + kw, 138, kw, 74);
-
-    const int retW = (w - 38) / 2;
-    returnKnob->setBounds(8, 226, retW, 72);
-    panKnob->setBounds(12 + retW, 226, retW, 72);
+    auto r = getLocalBounds().reduced(8, 7);
+    enableBtn->setBounds(r.removeFromTop(20).withWidth(90));
+    r.removeFromTop(4);
+    auto top = r.removeFromTop(23);
+    if (delayModeCombo->isVisible())
+    {
+        delayModeCombo->setBounds(top.removeFromRight(top.getWidth() * 46 / 100));
+        top.removeFromRight(4);
+    }
+    fxCombo->setBounds(top);
+    r.removeFromTop(4);
+    r.removeFromRight(8);
+    const int w = r.getWidth() / 3, h = r.getHeight() / 2;
+    // The effect's own knobs close up, so that one without a job leaves no hole
+    int slot = 0;
+    for (auto* k : { p1Knob.get(), p2Knob.get(), p3Knob.get(), p4Knob.get() })
+        if (k->getLabel().isNotEmpty())
+        {
+            k->setBounds(r.getX() + (slot % 2) * w + 1, r.getY() + (slot / 2) * h, w - 2, h - 1);
+            ++slot;
+        }
+    for (auto* k : { returnKnob.get(), panKnob.get() })
+        k->setBounds(r.getX() + 2 * w + 1, k == panKnob.get() ? r.getY() + h : r.getY(), w - 2, h - 1);
 }
 
 // ---------------------------------------------------------------------------
@@ -691,58 +524,83 @@ void MixerFXPage::AuxStrip::resized()
 MixerFXPage::MixerFXPage(Forge64Processor& processor, ModRingKnob::Services& services)
     : proc(processor), svcs(services)
 {
-    content = std::make_unique<Content>(*this);
-    viewport = std::make_unique<juce::Viewport>();
-    viewport->setViewedComponent(content.get(), false);
-    addAndMakeVisible(viewport.get());
-
     // 4 Aux Channels
     for (int i = 0; i < 4; ++i)
     {
         auxStrips[(size_t) i] = std::make_unique<AuxStrip>(*this, i);
-        content->addAndMakeVisible(auxStrips[(size_t) i].get());
+        addAndMakeVisible(auxStrips[(size_t) i].get());
     }
 
-    // Master Header
-    masterTitle = ui::makeLabel("MASTER BUS CONSOLE // VCA GLUE COMPRESSOR + 4-BAND HARMONIC EQ + ANALOGUE COLOUR", 12.f, ui::accentHot());
-    masterTitle->setFont(uiFont(12.f, true));
-    content->addAndMakeVisible(masterTitle.get());
-
     // 1. Compressor Module
-    compSectionTitle = ui::makeLabel("VCA BUS COMPRESSOR", 11.f, ui::accent());
+    compSectionTitle = ui::makeLabel("MASTER COMPRESSOR", 11.f, ui::accent());
     compSectionTitle->setFont(uiFont(11.f, true));
-    content->addAndMakeVisible(compSectionTitle.get());
+    addAndMakeVisible(compSectionTitle.get());
 
-    masterCompEnable = std::make_unique<juce::ToggleButton>("COMP ON");
+    masterCompEnable = std::make_unique<juce::ToggleButton>("ON");
     ui::styleToggle(*masterCompEnable);
     masterCompEnable->setToggleState(proc.getAuxManager().masterParams.compOn, juce::dontSendNotification);
     masterCompEnable->onClick = [this]
     {
         proc.getAuxManager().masterParams.compOn = masterCompEnable->getToggleState();
-        if (compGRMeter) compGRMeter->repaint();
+        updateFaint();
     };
-    content->addAndMakeVisible(masterCompEnable.get());
+    addAndMakeVisible(masterCompEnable.get());
 
     compGRMeter = std::make_unique<CompGRMeter>(proc);
-    content->addAndMakeVisible(compGRMeter.get());
+    compGRMeter->onChanged = [this]
+    {
+        compThreshKnob->setValue(proc.getAuxManager().masterParams.compThresh, juce::dontSendNotification);
+        compRatioKnob->setValue(proc.getAuxManager().masterParams.compRatio, juce::dontSendNotification);
+    };
+    addAndMakeVisible(compGRMeter.get());
 
     auto& mp = proc.getAuxManager().masterParams;
     chainOrderCombo = std::make_unique<juce::ComboBox>();
     ui::styleCombo(*chainOrderCombo);
-    chainOrderCombo->addItem("EQ pre comp", 1);
-    chainOrderCombo->addItem("EQ post comp", 2);
+    chainOrderCombo->addItem("EQ before", 1);
+    chainOrderCombo->addItem("EQ after", 2);
     chainOrderCombo->setSelectedId(mp.eqPreComp ? 1 : 2, juce::dontSendNotification);
     chainOrderCombo->setTooltip("Choose whether the master EQ processes before or after compression. Colour and limiter follow both.");
     chainOrderCombo->onChange = [this, &mp] { mp.eqPreComp = chainOrderCombo->getSelectedId() == 1; };
-    content->addAndMakeVisible(chainOrderCombo.get());
+    addAndMakeVisible(chainOrderCombo.get());
+    // What a double-click goes back to: the values of a new project
+    const auto fresh = [](const juce::String& id) -> double
+    {
+        const MasterFXParams f;
+        if (id == "m_cthr") return f.compThresh;
+        if (id == "m_crat") return f.compRatio;
+        if (id == "m_catk") return f.compAtk;
+        if (id == "m_crel") return f.compRel;
+        if (id == "m_ceil") return f.ceiling;
+        if (id == "master") return 0.8;
+        if (id.startsWith("m_eqf")) return f.eqFrequency[(size_t) id.getTrailingIntValue()];
+        if (id.startsWith("m_eqq")) return f.eqQ[(size_t) id.getTrailingIntValue()];
+        return 0.0;
+    };
+    const auto help = [](const juce::String& id) -> juce::String
+    {
+        if (id == "m_cthr") return "The level above which the compressor turns the whole mix down.";
+        if (id == "m_crat") return "How strongly it turns down.";
+        if (id == "m_cgan") return "Gain after the compressor, to make up what was lost.";
+        if (id == "m_catk") return "How fast it reacts. Slower lets the drum hits through.";
+        if (id == "m_crel") return "How fast it lets go.";
+        if (id == "m_ceil") return "The highest level the limiter lets out.";
+        if (id == "m_drv") return "Saturates the whole mix, in the colour chosen beside it.";
+        if (id == "master") return "The level of the whole plugin.";
+        if (id.startsWith("m_eqf")) return "The frequency of this band.";
+        if (id.startsWith("m_eqq")) return "The width of this band: a higher Q is narrower.";
+        return "Boost or cut of this band.";
+    };
     auto makeMasterKnob = [&](std::unique_ptr<ModRingKnob>& knob, const juce::String& id, const char* name,
                               float def, float minV, float maxV, std::function<void(float)> onChange)
     {
         knob = std::make_unique<ModRingKnob>(id, name, svcs);
         knob->setRange(minV, maxV, 0.01);
         knob->setValue(def, juce::dontSendNotification);
+        knob->setDoubleClickReturnValue(true, fresh(id));
+        knob->setHelp(help(id));
         knob->onValueChange = [kPtr = knob.get(), onChange] { onChange((float) kPtr->getValue()); };
-        content->addAndMakeVisible(knob.get());
+        addAndMakeVisible(knob.get());
     };
 
     makeMasterKnob(compThreshKnob, "m_cthr", "THRESH", mp.compThresh, -40.f, 0.f,   [&mp](float v) { mp.compThresh = v; });
@@ -751,26 +609,26 @@ MixerFXPage::MixerFXPage(Forge64Processor& processor, ModRingKnob::Services& ser
     makeMasterKnob(compAtkKnob,    "m_catk", "ATTACK", mp.compAtk,    0.1f, 100.f,  [&mp](float v) { mp.compAtk = v; });
     makeMasterKnob(compRelKnob,    "m_crel", "RELEASE",mp.compRel,    10.f, 1000.f, [&mp](float v) { mp.compRel = v; });
 
-    compThreshKnob->textFromValueFunction = [](double v) { return juce::String(v, 1) + " dB"; };
+    compThreshKnob->textFromValueFunction = [](double v) { return ValueText::write(ValueText::Unit::Decibels, (float) v); };
     compRatioKnob->textFromValueFunction  = [](double v) { return juce::String(v, 1) + ":1"; };
-    compGainKnob->textFromValueFunction   = [](double v) { return (v > 0.05 ? "+" : "") + juce::String(v, 1) + " dB"; };
+    compGainKnob->textFromValueFunction   = [](double v) { return ValueText::write(ValueText::Unit::Decibels, (float) v); };
     compAtkKnob->textFromValueFunction    = [](double v) { return juce::String(v, 1) + " ms"; };
     compRelKnob->textFromValueFunction    = [](double v) { return juce::String((int) std::round(v)) + " ms"; };
 
     // 2. 4-Band Master EQ Module
-    eqSectionTitle = ui::makeLabel("4-BAND MASTER HARMONIC EQ", 11.f, ui::accent());
+    eqSectionTitle = ui::makeLabel("MASTER EQ", 11.f, ui::accent());
     eqSectionTitle->setFont(uiFont(11.f, true));
-    content->addAndMakeVisible(eqSectionTitle.get());
+    addAndMakeVisible(eqSectionTitle.get());
 
-    masterEqEnable = std::make_unique<juce::ToggleButton>("EQ ON");
+    masterEqEnable = std::make_unique<juce::ToggleButton>("ON");
     ui::styleToggle(*masterEqEnable);
     masterEqEnable->setToggleState(mp.eqOn, juce::dontSendNotification);
     masterEqEnable->onClick = [this]
     {
         proc.getAuxManager().masterParams.eqOn = masterEqEnable->getToggleState();
-        if (eqGraph) eqGraph->repaint();
+        updateFaint();
     };
-    content->addAndMakeVisible(masterEqEnable.get());
+    addAndMakeVisible(masterEqEnable.get());
 
     eqGraph = std::make_unique<MasterEQGraphView>(proc);
     eqGraph->onBandGainChanged = [this](int band, float newGain)
@@ -780,18 +638,18 @@ MixerFXPage::MixerFXPage(Forge64Processor& processor, ModRingKnob::Services& ser
         else if (band == 2 && eqHiMidGainKnob) eqHiMidGainKnob->setValue(newGain, juce::dontSendNotification);
         else if (band == 3 && eqHighGainKnob) eqHighGainKnob->setValue(newGain, juce::dontSendNotification);
     };
-    content->addAndMakeVisible(eqGraph.get());
+    addAndMakeVisible(eqGraph.get());
 
-    makeMasterKnob(eqLowGainKnob,    "m_eqlg",  "LOW GAIN",    mp.eqLowGain,    -12.f, 12.f,
-                   [&mp, this](float v) { mp.eqLowGain = v; if (eqGraph) eqGraph->repaint(); });
-    makeMasterKnob(eqLowMidGainKnob, "m_eqlmg", "LO-MID GAIN",  mp.eqLowMidGain, -12.f, 12.f,
-                   [&mp, this](float v) { mp.eqLowMidGain = v; if (eqGraph) eqGraph->repaint(); });
-    makeMasterKnob(eqHiMidGainKnob,  "m_eqhmg", "HI-MID GAIN", mp.eqHiMidGain,  -12.f, 12.f,
-                   [&mp, this](float v) { mp.eqHiMidGain = v; if (eqGraph) eqGraph->repaint(); });
-    makeMasterKnob(eqHighGainKnob,   "m_eqhg",  "HIGH GAIN",  mp.eqHighGain,   -12.f, 12.f,
-                   [&mp, this](float v) { mp.eqHighGain = v; if (eqGraph) eqGraph->repaint(); });
+    makeMasterKnob(eqLowGainKnob,    "m_eqlg",  "GAIN 1",    mp.eqLowGain,    -12.f, 12.f,
+                   [&mp, this](float v) { mp.eqLowGain = v; if (eqGraph) eqGraph->refresh(); });
+    makeMasterKnob(eqLowMidGainKnob, "m_eqlmg", "GAIN 2",  mp.eqLowMidGain, -12.f, 12.f,
+                   [&mp, this](float v) { mp.eqLowMidGain = v; if (eqGraph) eqGraph->refresh(); });
+    makeMasterKnob(eqHiMidGainKnob,  "m_eqhmg", "GAIN 3", mp.eqHiMidGain,  -12.f, 12.f,
+                   [&mp, this](float v) { mp.eqHiMidGain = v; if (eqGraph) eqGraph->refresh(); });
+    makeMasterKnob(eqHighGainKnob,   "m_eqhg",  "GAIN 4",  mp.eqHighGain,   -12.f, 12.f,
+                   [&mp, this](float v) { mp.eqHighGain = v; if (eqGraph) eqGraph->refresh(); });
 
-    auto formatEqGain = [](double v) { return (v > 0.05 ? "+" : "") + juce::String(v, 1) + " dB"; };
+    auto formatEqGain = [](double v) { return ValueText::write(ValueText::Unit::Decibels, (float) v); };
     eqLowGainKnob->textFromValueFunction    = formatEqGain;
     eqLowMidGainKnob->textFromValueFunction = formatEqGain;
     eqHiMidGainKnob->textFromValueFunction  = formatEqGain;
@@ -805,22 +663,24 @@ MixerFXPage::MixerFXPage(Forge64Processor& processor, ModRingKnob::Services& ser
         shape.addItem("Bell", 1); shape.addItem("Lo shelf", 2); shape.addItem("Hi shelf", 3);
         shape.setSelectedId(mp.eqShape[(size_t)band] + 1, juce::dontSendNotification);
         shape.onChange = [this, &mp, band] { mp.eqShape[(size_t)band] = eqShapeCombos[(size_t)band]->getSelectedId() - 1; eqGraph->repaint(); };
-        content->addAndMakeVisible(&shape);
-        makeMasterKnob(eqFreqKnobs[(size_t)band], "m_eqf" + juce::String(band), "FREQ", mp.eqFrequency[(size_t)band], 20.f, 20000.f,
+        addAndMakeVisible(&shape);
+        makeMasterKnob(eqFreqKnobs[(size_t)band], "m_eqf" + juce::String(band), ("FREQ " + juce::String(band + 1)).toRawUTF8(), mp.eqFrequency[(size_t)band], 20.f, 20000.f,
             [this, &mp, band](float value) { mp.eqFrequency[(size_t)band] = value; eqGraph->repaint(); });
         eqFreqKnobs[(size_t)band]->setSkewFactorFromMidPoint(1000.);
-        eqFreqKnobs[(size_t)band]->textFromValueFunction = [](double value) { return value >= 1000. ? juce::String(value / 1000., 2) + " kHz" : juce::String((int)value) + " Hz"; };
-        makeMasterKnob(eqQKnobs[(size_t)band], "m_eqq" + juce::String(band), "Q", mp.eqQ[(size_t)band], .1f, 12.f,
+        eqFreqKnobs[(size_t)band]->textFromValueFunction = [](double value) { return ui::hertzText((float) value); };
+        shape.setTooltip("Bell: around the frequency. Lo shelf: everything below it. Hi shelf: everything above it.");
+        makeMasterKnob(eqQKnobs[(size_t)band], "m_eqq" + juce::String(band), ("Q " + juce::String(band + 1)).toRawUTF8(), mp.eqQ[(size_t)band], .1f, 12.f,
             [this, &mp, band](float value) { mp.eqQ[(size_t)band] = value; eqGraph->repaint(); });
     }
     eqGraph->onBandFrequencyChanged = [this](int band, float value) { eqFreqKnobs[(size_t)band]->setValue(value, juce::dontSendNotification); };
+    eqGraph->onBandQChanged = [this](int band, float value) { eqQKnobs[(size_t)band]->setValue(value, juce::dontSendNotification); };
     // 3. Output & Saturation Module
-    outSectionTitle = ui::makeLabel("OUTPUT & COLOUR", 11.f, ui::accentHot());
+    outSectionTitle = ui::makeLabel("MASTER OUTPUT", 11.f, ui::accent());
     outSectionTitle->setFont(uiFont(11.f, true));
-    content->addAndMakeVisible(outSectionTitle.get());
+    addAndMakeVisible(outSectionTitle.get());
 
     makeMasterKnob(masterDriveKnob, "m_drv",  "DRIVE", mp.drive, 0.f, 1.f, [&mp](float v) { mp.drive = v; mp.driveOn = v > .001f; });
-    makeMasterKnob(masterVolKnob,   "master", "MASTER OUT", 0.8f,     0.f, 1.25f, [this](float v)
+    makeMasterKnob(masterVolKnob,   "master", "VOLUME", juce::jlimit(0.f, 1.25f, proc.getAPVTS().getRawParameterValue("master")->load()), 0.f, 1.25f, [this](float v)
     {
         if (auto* p = dynamic_cast<juce::RangedAudioParameter*>(proc.getAPVTS().getParameter("master")))
             p->setValueNotifyingHost(p->convertTo0to1(v));
@@ -833,12 +693,26 @@ MixerFXPage::MixerFXPage(Forge64Processor& processor, ModRingKnob::Services& ser
     driveColourCombo->addItem("Transistor", 3); driveColourCombo->addItem("Transformer", 4);
     driveColourCombo->setSelectedId(mp.driveColour + 1, juce::dontSendNotification);
     driveColourCombo->onChange = [this, &mp] { mp.driveColour = driveColourCombo->getSelectedId() - 1; };
-    content->addAndMakeVisible(driveColourCombo.get());
+    addAndMakeVisible(driveColourCombo.get());
     masterVolKnob->textFromValueFunction   = [](double v) { return juce::String((int) std::round(v * 100.0)) + " %"; };
 
-    masterPeakMeter = std::make_unique<MasterPeakMeter>(proc);
-    content->addAndMakeVisible(masterPeakMeter.get());
+    driveColourCombo->setTooltip("The kind of saturation of the DRIVE knob.");
+    limiterEnable = std::make_unique<juce::ToggleButton>("LIMITER");
+    limiterEnable->setTooltip("Stops the output from going above the ceiling.");
+    limiterEnable->setToggleState(mp.limiterOn, juce::dontSendNotification);
+    limiterEnable->onClick = [this]
+    {
+        proc.getAuxManager().masterParams.limiterOn = limiterEnable->getToggleState();
+        updateFaint();
+    };
+    addAndMakeVisible(limiterEnable.get());
+    makeMasterKnob(ceilingKnob, "m_ceil", "CEILING", mp.ceiling, -12.f, 0.f, [&mp](float v) { mp.ceiling = v; });
+    ceilingKnob->textFromValueFunction = [](double v) { return ValueText::write(ValueText::Unit::Decibels, (float) v); };
 
+    masterPeakMeter = std::make_unique<MasterPeakMeter>(proc);
+    addAndMakeVisible(masterPeakMeter.get());
+
+    updateFaint();
     startTimerHz(30);
 }
 
@@ -847,81 +721,109 @@ MixerFXPage::~MixerFXPage()
     stopTimer();
 }
 
+// What is switched off is drawn faint
+void MixerFXPage::updateFaint()
+{
+    const auto& mp = proc.getAuxManager().masterParams;
+    for (auto* k : { eqLowGainKnob.get(), eqLowMidGainKnob.get(), eqHiMidGainKnob.get(), eqHighGainKnob.get() }) k->setFaint(! mp.eqOn);
+    for (size_t b = 0; b < 4; ++b)
+    {
+        eqFreqKnobs[b]->setFaint(! mp.eqOn);
+        eqQKnobs[b]->setFaint(! mp.eqOn);
+    }
+    for (auto* k : { compThreshKnob.get(), compRatioKnob.get(), compGainKnob.get(), compAtkKnob.get(), compRelKnob.get() }) k->setFaint(! mp.compOn);
+    ceilingKnob->setFaint(! mp.limiterOn);
+}
+
 void MixerFXPage::timerCallback()
 {
-    if (eqGraph) eqGraph->repaint();
-    // Fast periodic repaint for dynamic meters and real-time response
-    if (compGRMeter)
-        compGRMeter->repaint();
-
-    if (masterPeakMeter)
-        masterPeakMeter->repaint();
-
+    if (! isShowing())
+        return;
+    eqGraph->refresh();
+    compGRMeter->refresh();
+    masterPeakMeter->refresh();
     for (auto& strip : auxStrips)
-        if (strip)
-            strip->repaint();
+        strip->refresh();
+    if (! masterVolKnob->isMouseButtonDown()) // the header has the same knob
+        masterVolKnob->setValue(proc.getAPVTS().getRawParameterValue("master")->load(), juce::dontSendNotification);
 }
 
 void MixerFXPage::paint(juce::Graphics& g)
 {
     g.fillAll(ui::bg());
+    for (const auto& card : cards)
+        ui::drawForgedPlate(g, card.toFloat(), 6.f);
 }
 
 void MixerFXPage::resized()
 {
-    viewport->setBounds(getLocalBounds());
-    const int w = juce::jmax(880, viewport->getMaximumVisibleWidth());
-    const int h = juce::jmax(830, viewport->getMaximumVisibleHeight());
-    content->setSize(w, h);
+    const int gap = 7;
+    auto r = getLocalBounds().reduced(8, 7);
+    // With the sequencer drawer open there is less height: the knobs shrink first, then the curves
+    const bool tight = r.getHeight() < 600;
+    const int knobRow = tight ? 54 : 74;
 
-    // 1. Aux channels plate (Top)
-    const int auxPlateW = w - 16;
-    const int stripGap = 8;
-    const int stripW = (auxPlateW - 16 - (stripGap * 3)) / 4;
-    int sx = 16;
+    auto strips = r.removeFromTop(tight ? 176 : 214);
+    r.removeFromTop(gap);
     for (int i = 0; i < 4; ++i)
     {
-        auxStrips[(size_t) i]->setBounds(sx, 12, stripW, 334);
-        sx += stripW + stripGap;
+        const int x0 = (strips.getWidth() + gap) * i / 4, x1 = (strips.getWidth() + gap) * (i + 1) / 4 - gap;
+        auxStrips[(size_t) i]->setBounds(strips.getX() + x0, strips.getY(), x1 - x0, strips.getHeight());
     }
 
-    // 2. Master Console Modules (Bottom)
-    masterTitle->setBounds(16, 356, w - 32, 18);
-
-    const int availW = w - 32;
-    const int eqW = (int)(availW * .54f);
-    const int compW = availW - eqW - 16;
-    const int my = 376;
-    const int eqX = 16, compX = eqX + eqW + 16;
-    eqSectionTitle->setBounds(eqX + 8, my + 6, eqW - 80, 18);
-    masterEqEnable->setBounds(eqX + eqW - 74, my + 5, 68, 18);
-    eqGraph->setBounds(eqX + 8, my + 26, eqW - 16, 142);
-    const int eqkw = (eqW - 24) / 4;
-    ModRingKnob* gains[] = {eqLowGainKnob.get(), eqLowMidGainKnob.get(), eqHiMidGainKnob.get(), eqHighGainKnob.get()};
-    for (int band = 0; band < 4; ++band)
+    cards.clear();
+    cards.push_back(r.removeFromLeft((r.getWidth() - gap) * 53 / 100));
+    r.removeFromLeft(gap);
+    cards.push_back(r.removeFromBottom(14 + 20 + 6 + (tight ? 60 : 82)));
+    r.removeFromBottom(gap);
+    cards.push_back(r);
+    const auto spread = [](std::initializer_list<juce::Component*> row, juce::Rectangle<int> area)
     {
-        const int x = eqX + 8 + band * (eqkw + 4);
-        gains[band]->setBounds(x, my + 174, eqkw, 76);
-        eqFreqKnobs[(size_t)band]->setBounds(x, my + 254, eqkw, 76);
-        eqQKnobs[(size_t)band]->setBounds(x, my + 334, eqkw, 76);
-        eqShapeCombos[(size_t)band]->setBounds(x, my + 414, eqkw, 22);
-    }
-    compSectionTitle->setBounds(compX + 8, my + 6, compW - 90, 18);
-    masterCompEnable->setBounds(compX + compW - 80, my + 5, 74, 18);
-    compGRMeter->setBounds(compX + 8, my + 26, compW - 16, 116);
-    const int ckw = (compW - 24) / 3;
-    compThreshKnob->setBounds(compX + 8, my + 146, ckw, 76);
-    compRatioKnob->setBounds(compX + 12 + ckw, my + 146, ckw, 76);
-    compGainKnob->setBounds(compX + 16 + ckw * 2, my + 146, ckw, 76);
-    compAtkKnob->setBounds(compX + 8, my + 226, ckw, 76);
-    compRelKnob->setBounds(compX + 12 + ckw, my + 226, ckw, 76);
-    chainOrderCombo->setBounds(compX + 16 + ckw * 2, my + 249, ckw, 26);
-    outSectionTitle->setBounds(compX + 8, my + 310, compW - 16, 18);
-    masterVolKnob->setBounds(compX + 8, my + 338, 84, 96);
-    masterDriveKnob->setBounds(compX + 96, my + 338, 80, 96);
-    driveColourCombo->setBounds(compX + 180, my + 370, compW - 232, 26);
-    masterPeakMeter->setBounds(compX + compW - 46, my + 334, 38, 102);
+        int i = 0;
+        for (auto* c : row)
+        {
+            const int n = (int) row.size(), x0 = area.getWidth() * i / n, x1 = area.getWidth() * (i + 1) / n;
+            c->setBounds(area.getX() + x0 + 2, area.getY(), x1 - x0 - 4, area.getHeight());
+            ++i;
+        }
+    };
 
+    auto eq = cards[0].reduced(10, 7);
+    auto head = eq.removeFromTop(20);
+    masterEqEnable->setBounds(head.removeFromRight(56));
+    eqSectionTitle->setBounds(head);
+    eq.removeFromTop(4);
+    spread({ eqShapeCombos[0].get(), eqShapeCombos[1].get(), eqShapeCombos[2].get(), eqShapeCombos[3].get() }, eq.removeFromBottom(22));
+    eq.removeFromBottom(4);
+    spread({ eqQKnobs[0].get(), eqQKnobs[1].get(), eqQKnobs[2].get(), eqQKnobs[3].get() }, eq.removeFromBottom(knobRow));
+    spread({ eqFreqKnobs[0].get(), eqFreqKnobs[1].get(), eqFreqKnobs[2].get(), eqFreqKnobs[3].get() }, eq.removeFromBottom(knobRow));
+    spread({ eqLowGainKnob.get(), eqLowMidGainKnob.get(), eqHiMidGainKnob.get(), eqHighGainKnob.get() }, eq.removeFromBottom(knobRow));
+    eq.removeFromBottom(5);
+    eqGraph->setBounds(eq);
+
+    auto comp = cards[2].reduced(10, 7);
+    head = comp.removeFromTop(20);
+    masterCompEnable->setBounds(head.removeFromRight(56));
+    head.removeFromRight(8);
+    chainOrderCombo->setBounds(head.removeFromRight(96));
+    compSectionTitle->setBounds(head);
+    comp.removeFromTop(4);
+    spread({ compThreshKnob.get(), compRatioKnob.get(), compAtkKnob.get(), compRelKnob.get(), compGainKnob.get() }, comp.removeFromBottom(knobRow));
+    comp.removeFromBottom(5);
+    compGRMeter->setBounds(comp);
+
+    auto out = cards[1].reduced(10, 7);
+    masterPeakMeter->setBounds(out.removeFromRight(44));
+    out.removeFromRight(8);
+    head = out.removeFromTop(20);
+    limiterEnable->setBounds(head.removeFromRight(86));
+    outSectionTitle->setBounds(head);
+    out.removeFromTop(6);
+    const int w = out.getWidth() / 4;
+    masterVolKnob->setBounds(out.removeFromLeft(w));
+    masterDriveKnob->setBounds(out.removeFromLeft(w - 14));
+    ceilingKnob->setBounds(out.removeFromRight(w - 14));
+    driveColourCombo->setBounds(out.withSizeKeepingCentre(out.getWidth() - 8, 24));
 }
 
 } // namespace f64

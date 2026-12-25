@@ -7,6 +7,7 @@ namespace f64 {
 VCFGraphView::VCFGraphView(juce::AudioProcessorValueTreeState& apvts, int padIndex)
     : state(apvts), pad(padIndex)
 {
+    setTooltip("Drag the point: sideways for the cutoff, up for more resonance. Double-click opens the filter again.");
     startTimerHz(30);
 }
 
@@ -83,28 +84,13 @@ void VCFGraphView::timerCallback()
 
 void VCFGraphView::paint(juce::Graphics& g)
 {
-    ui::drawForgedPlate(g, getLocalBounds().toFloat(), 4.f, false);
-
+    ui::drawWell(g, getLocalBounds().toFloat());
     if (plotArea.isEmpty()) return;
 
-    // Dark well interior
-    g.setColour(juce::Colour(0xFF0C0806));
-    g.fillRoundedRectangle(plotArea, 3.f);
-    g.setColour(ui::line().withAlpha(0.6f));
-    g.drawRoundedRectangle(plotArea, 3.f, 1.f);
-
-    // Grid: Frequencies (100 Hz, 1 kHz, 10 kHz)
-    g.setColour(juce::Colour(0xFFFF6600).withAlpha(0.08f));
+    g.setColour(ui::line().withAlpha(0.7f));
     for (float f : { 100.f, 1000.f, 10000.f })
-    {
-        float gx = freqToX(f);
-        g.drawVerticalLine((int) gx, plotArea.getY(), plotArea.getBottom());
-    }
-
-    // Grid: 0 dB line
-    float y0 = dbToY(0.f);
-    g.setColour(ui::accent().withAlpha(0.2f));
-    g.drawHorizontalLine((int) y0, plotArea.getX(), plotArea.getRight());
+        g.drawVerticalLine((int) freqToX(f), plotArea.getY(), plotArea.getBottom());
+    g.drawHorizontalLine((int) dbToY(0.f), plotArea.getX(), plotArea.getRight());
 
     // Compute curve path
     juce::Path curve;
@@ -159,62 +145,34 @@ void VCFGraphView::paint(juce::Graphics& g)
         fillPath.lineTo(plotArea.getX(), plotArea.getBottom());
         fillPath.closeSubPath();
 
-        juce::ColourGradient grad(ui::accentHot().withAlpha(0.24f), 0.f, plotArea.getY(),
-                                  juce::Colour(0x00000000), 0.f, plotArea.getBottom(), false);
-        g.setGradientFill(grad);
+        g.setColour(ui::accent().withAlpha(0.16f));
         g.fillPath(fillPath);
     }
-
-    // Curve line
-    g.setColour(filterType == 0 ? ui::dim() : ui::accentHot());
-    g.strokePath(curve, juce::PathStrokeType(filterType == 0 ? 1.0f : 1.8f));
-
-    // Handle puck at cutoff point
+    g.setColour(filterType == 0 ? ui::dim().withAlpha(0.6f) : ui::accent());
+    g.strokePath(curve, juce::PathStrokeType(filterType == 0 ? 1.f : 1.8f));
     if (filterType != 0)
-    {
-        float hx = freqToX(cutoff);
-        float hy = dbToY(filterType == 3 ? 0.f : (filterType == 4 ? -24.f : 20.f * std::log10(juce::jmax(0.01f, Q))));
+        ui::drawHandle(g, handle(), isDragging, ui::accentHot());
 
-        // Glow
-        juce::ColourGradient hg(ui::accentHot().withAlpha(isDragging ? 0.6f : 0.3f), hx, hy,
-                                ui::accentHot().withAlpha(0.f), hx, hy, true);
-        hg.addColour(1.0, juce::Colour(0x00000000));
-        g.setGradientFill(hg);
-        g.fillEllipse(hx - 10.f, hy - 10.f, 20.f, 20.f);
+    g.setFont(uiFont(10.5f));
+    g.setColour(ui::dim());
+    g.drawText(filterType == 0 ? juce::String("Filter off") : ui::hertzText(cutoff) + "   Q " + juce::String(resonance, 2),
+               plotArea.reduced(5, 2), filterType == 4 ? juce::Justification::bottomRight : juce::Justification::topRight, false);
+}
 
-        // Puck
-        g.setColour(ui::panelHi());
-        g.fillEllipse(hx - 5.f, hy - 5.f, 10.f, 10.f);
-        g.setColour(ui::accentHot());
-        g.drawEllipse(hx - 5.f, hy - 5.f, 10.f, 10.f, 1.5f);
-        g.setColour(juce::Colours::white);
-        g.fillEllipse(hx - 1.5f, hy - 1.5f, 3.f, 3.f);
-    }
-
-    // Status / Mode readout in corner
-    g.setFont(uiFont(9.f, true));
-    g.setColour(ui::accent());
-    juce::String modeStr;
-    switch (filterType)
-    {
-        case 1: modeStr = "LP 12dB"; break;
-        case 2: modeStr = "HP 12dB"; break;
-        case 3: modeStr = "BP 12dB"; break;
-        case 4: modeStr = "NOTCH"; break;
-        default: modeStr = "BYPASS"; break;
-    }
-
-    juce::String cutStr = cutoff >= 1000.f ? juce::String(cutoff / 1000.f, 1) + " kHz"
-                                          : juce::String((int) cutoff) + " Hz";
-    juce::String info = modeStr + "  " + cutStr + "  Q:" + juce::String(resonance, 2);
-    g.drawText(info, plotArea.reduced(6, 4), juce::Justification::topRight, false);
+juce::Point<float> VCFGraphView::handle() const
+{
+    return { freqToX(cutoff), dbToY(filterType == 3 ? 0.f : (filterType == 4 ? -24.f : 20.f * std::log10(juce::jmax(0.01f, resonance)))) };
 }
 
 void VCFGraphView::mouseDown(const juce::MouseEvent& e)
 {
-    if (filterType == 0) return;
+    if (filterType == 0 || e.mods.isPopupMenu()) return;
     isDragging = true;
-    updateFromMouse(e);
+    move = std::make_unique<ui::GraphMove>(std::initializer_list<juce::AudioProcessorParameter*> {
+        state.getParameter(padParamId(pad, "vcfc")), state.getParameter(padParamId(pad, "vcfr")) });
+    if (handle().getDistanceFrom(e.position) > 12.f) // on the point itself, it only moves with the drag
+        updateFromMouse(e);
+    repaint();
 }
 
 void VCFGraphView::mouseDrag(const juce::MouseEvent& e)
@@ -226,10 +184,13 @@ void VCFGraphView::mouseDrag(const juce::MouseEvent& e)
 void VCFGraphView::mouseUp(const juce::MouseEvent& /*e*/)
 {
     isDragging = false;
+    move.reset();
+    repaint();
 }
 
 void VCFGraphView::mouseDoubleClick(const juce::MouseEvent& /*e*/)
 {
+    const ui::GraphMove both { state.getParameter(padParamId(pad, "vcfc")), state.getParameter(padParamId(pad, "vcfr")) };
     if (auto* cp = dynamic_cast<juce::RangedAudioParameter*>(state.getParameter(padParamId(pad, "vcfc"))))
         cp->setValueNotifyingHost(cp->convertTo0to1(20000.f));
     if (auto* rp = dynamic_cast<juce::RangedAudioParameter*>(state.getParameter(padParamId(pad, "vcfr"))))
@@ -241,9 +202,12 @@ void VCFGraphView::mouseDoubleClick(const juce::MouseEvent& /*e*/)
 void VCFGraphView::updateFromMouse(const juce::MouseEvent& e)
 {
     float newF = xToFreq((float) e.x);
-    // Y maps to resonance (0.1 .. 10.0)
-    float normY = juce::jlimit(0.f, 1.f, (plotArea.getBottom() - (float) e.y) / plotArea.getHeight());
-    float newQ = 0.1f + std::pow(normY, 1.8f) * 9.9f;
+    // The point follows the mouse: its height is the filter's peak, which is 20 log Q
+    float newQ = resonance;
+    if (filterType == 1 || filterType == 2)
+        newQ = juce::jlimit(0.1f, 10.f, std::pow(10.f, yToDb((float) e.y) / 20.f));
+    else // a band or a notch has no peak to grab: up is narrower
+        newQ = juce::jlimit(0.1f, 10.f, 0.1f * std::pow(100.f, juce::jlimit(0.f, 1.f, (plotArea.getBottom() - (float) e.y) / plotArea.getHeight())));
 
     if (auto* cp = dynamic_cast<juce::RangedAudioParameter*>(state.getParameter(padParamId(pad, "vcfc"))))
         cp->setValueNotifyingHost(cp->convertTo0to1(newF));

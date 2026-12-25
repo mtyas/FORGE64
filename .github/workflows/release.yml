@@ -9,9 +9,9 @@ on:
   workflow_dispatch:
     inputs:
       release_tag:
-        description: 'Release tag (e.g. v0.95)'
+        description: 'Release tag (e.g. v0.96)'
         required: false
-        default: 'v0.95'
+        default: 'v0.96'
 
 permissions:
   contents: write
@@ -250,31 +250,14 @@ jobs:
             - 🍏 **macOS (Universal arm64 + x86_64)**: [`FORGE64-macOS.zip`](https://github.com/mtyas/FORGE64/releases/download/${{ steps.tag_info.outputs.tag }}/FORGE64-macOS.zip)
             - 🐧 **Linux (x64)**: [`FORGE64-Linux.tar.gz`](https://github.com/mtyas/FORGE64/releases/download/${{ steps.tag_info.outputs.tag }}/FORGE64-Linux.tar.gz)
 
-            ### Changes in v0.95
-            - Sample Playback uses the loaded sample even when a pad has an enabled Lua script. Switching back to Lua preserves the script; sample playback stops correctly at its endpoint and the editor shows the loaded filename. Regression tests cover engine switching and saved-project restoration.
-            - LFO and random modulators can reset on mouse, MIDI or sequencer pad triggers, with an all-pads or specific-pad selector and pad learn. Reset timing and settings are covered by regression tests.
-            - The small header record button overdubs mouse/MIDI pad hits onto the selected track without clearing it. Existing steps stay audible; a new hit replaces only its step. A breathing red pad-grid frame and recording-track banner make recording visible, and each take supports Undo.
-            - Sequencer Undo/Redo restores the last edit without changing patterns. Drags form one undo action; right-click a track name to copy/paste a complete track.
-            - The RATCH lane provides 1–8 evenly spaced triggers per step, with reset/randomize actions.
-            - Stereo delay offers synced/free 3:4, 1:1, 1:2, 2:3 and 3:2 ratios, ping-pong and multi-tap.
-            - The master console has a fully parametric four-band EQ, a larger compressor graph, and a saved EQ pre/post compressor selector. Drag EQ graph nodes for frequency and gain; EQ/filter/compressor graphs follow live modulation.
-            - Master drive builds more gradually and offers Tape, Tube, Transistor and Transformer colours with level compensation.
-            - Melodic sequencer pitch modulation uses fixed depth for exact semitone scaling, including Lua pitch tracking.
-            - Each performance XY pad has a movement looper and 0.125x–8x speed control. Arm Record, press/drag the puck, then release to loop; recordings save with kits/projects and play with the editor closed. The old performance audition pads have been removed.
-            - Every modulation source editor includes a saved Offset control (-1 to +1), including MIDI and macros, to shift the modulation centre relative to the destination knob's base value. Double-click resets it to zero; older sessions default to zero.
-            - The bottom sequencer selects steps on left-click, duplicates them by dragging, and erases them only on right-click.
-            - Pad right-click menus include load/save and cut/copy/paste, with confirmation before paste overwrites a pad.
-            - Selecting a sequencer step in pad edit mode displays its assigned pad, named module, knobs, and step locks, including across banks.
-            - Loading banks or pads preserves current sequences and step locks; loading a kit restores its saved sequences.
-            - Modulation envelopes retrigger from zero with corrected timing and independent per-voice envelopes.
-            - The pad resonant filter has a Drive control, saved with presets, sessions, and step locks.
-            - Aux and master saturation include level compensation.
-            - Learned MIDI controls respond immediately, including aux and master controls.
-            - Session and kit saves capture the latest parameter changes correctly.
-            - Bank pads display their own named Lua DSP preset and retain their personal scripts.
-            - Right-click VEL, PROB, TIME, PITCH, DECAY, DRIVE, LEVEL, or PAN to reset that variable on the selected track, or randomize it with 10%, 25%, 50%, 75%, or 100% strength. Both actions support Undo and preserve the rhythm.
-            - Click the top-left FORGE64 logo for credits, the current version, GPL v3 licence, and links to mtyas.com, GitHub, and Ko-fi.
-            - Multi-core pad DSP processing, bank MIDI-note mapping, and sequencer audition/step insertion improvements.
+            ### New in this version
+            - **New interface.** Every page fits without scrolling and scales with the window. Values have real units and can be typed; filter, EQ, compressor, LFO and envelope curves can be dragged; every control has help.
+            - **Limiter controls**, renamable macros, and a working **Bus Compressor** aux effect.
+            - **Step conditions.** The **WHEN** view plays a step on, say, the second of every four times round, only the first time, or only during a fill.
+            - **Fills.** Press **FILL**, or automate `Sequencer Fill`.
+            - **Drag MIDI and audio** from the sequencer page straight into your DAW: the last 1 to 16 bars, on the beat.
+            - **Follows the song position.** Start playback anywhere and the patterns line up. Before, they always began at step 1.
+            - Fixed: a second step with early microtiming played twice in the first bar.
 
             ### Highlights
             - **64 Independent Drum Cells**: 4 banks (A, B, C, D) with 64 distinct default sounds and module parameter maps.

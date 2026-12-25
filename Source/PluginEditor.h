@@ -1,6 +1,7 @@
 #pragma once
 #include <JuceHeader.h>
 #include "PluginProcessor.h"
+#include "UI/ForgeLook.h"
 #include "UI/ModRingKnob.h"
 #include "UI/PadGridView.h"
 #include "UI/PadEditor.h"
@@ -24,7 +25,7 @@ public:
     explicit Forge64Editor(Forge64Processor& p);
     ~Forge64Editor() override;
 
-    void paint(juce::Graphics& g) override;
+    void paint(juce::Graphics& g) override { g.fillAll(ui::bg()); }
     void resized() override;
     bool keyPressed(const juce::KeyPress& key) override;
 
@@ -38,15 +39,28 @@ public:
 
     // PadGridView::Host
     void padClicked(int globalPad) override;
-    void padSelected(int globalPad) override { selectedPad = globalPad; }
+    void padSelected(int globalPad) override { selectPad(globalPad); }
 
     enum ActivePage { Page_Grid = 0, Page_PadEdit, Page_MixerFX, Page_Sequencer, Page_Performance };
     void setPage(ActivePage page);
 
     void setBank(int b);
     void showGrid();
+    // Everything in the window lives in here and is drawn at one design size, then scaled to the window
+    juce::Component& getCanvas() { return canvas; }
+    static constexpr int kDesignW = 1200, kDesignH = 800;
 
 private:
+    void layoutCanvas();
+    void paintCanvas(juce::Graphics& g);
+    void selectPad(int globalPad);
+    struct Canvas : juce::Component
+    {
+        explicit Canvas(Forge64Editor& e) : editor(e) {}
+        void paint(juce::Graphics& g) override { editor.paintCanvas(g); }
+        void resized() override { editor.layoutCanvas(); }
+        Forge64Editor& editor;
+    };
     void timerCallback() override;
     juce::Rectangle<int> centerBounds() const;
     void layoutCenter();
@@ -65,6 +79,9 @@ private:
     int activePad() const { return selectedPad >= 0 ? selectedPad : currentBank * kPadsPerBank; }
 
     Forge64Processor& processor;
+    ForgeLook look;       // before every component that uses it
+    Canvas canvas { *this };
+    std::unique_ptr<juce::TooltipWindow> tips;
 
     std::unique_ptr<juce::Button> logo;
     std::unique_ptr<juce::Label> tagline;

@@ -26,38 +26,64 @@ public:
 
     std::function<void(int band, float newGain)> onBandGainChanged;
     std::function<void(int band, float frequency)> onBandFrequencyChanged;
+    std::function<void(int band, float q)> onBandQChanged;
+    void mouseDoubleClick(const juce::MouseEvent& e) override;
+    void mouseMove(const juce::MouseEvent& e) override;
+    void mouseExit(const juce::MouseEvent& e) override;
+    void mouseWheelMove(const juce::MouseEvent& e, const juce::MouseWheelDetails& wheel) override;
+    void refresh(); // repaints only when the curve moved
 
 private:
+    juce::Rectangle<float> plot() const { return getLocalBounds().toFloat().reduced(8.f); }
+    float xOf(float frequency) const { return plot().getX() + std::log10(frequency / 20.f) / 3.f * plot().getWidth(); }
+    float yOf(float gain) const { return plot().getCentreY() - gain / 15.f * plot().getHeight() * 0.44f; }
+    int bandAt(juce::Point<float> p) const;
+    void setBand(int band, float frequency, float gain);
+
     Forge64Processor& proc;
-    int activeBand = -1;
+    int activeBand = -1, hoverBand = -1;
+    float shown = -1.f;
 };
 
 // ---------------------------------------------------------------------------
-// Hardware-Style VCA Gain Reduction (GR) Meter
+// The master compressor's curve, the level that is playing, and the gain reduction
 // ---------------------------------------------------------------------------
-class CompGRMeter : public juce::Component
+class CompGRMeter : public juce::Component, public juce::SettableTooltipClient
 {
 public:
     explicit CompGRMeter(Forge64Processor& processor);
     void paint(juce::Graphics& g) override;
+    void mouseDown(const juce::MouseEvent& e) override;
+    void mouseDrag(const juce::MouseEvent& e) override;
+    void mouseUp(const juce::MouseEvent& e) override;
+    void refresh();
+    std::function<void()> onChanged; // the curve was dragged
 
 private:
+    juce::Rectangle<float> plot() const { return getLocalBounds().toFloat().reduced(8.f, 7.f).withTrimmedBottom(20.f); }
+    float xOf(float db) const { return plot().getX() + (db + 40.f) / 40.f * plot().getWidth(); }
+    float yOf(float db) const { return plot().getBottom() - (db + 40.f) / 40.f * plot().getHeight(); }
     Forge64Processor& proc;
+    int dragging = 0; // 1 threshold, 2 ratio
+    float shown = -1.f;
 };
 
 // ---------------------------------------------------------------------------
-// Stereo L/R Output Peak Meter with Clip Detection
+// Output level left and right, with clip lights
 // ---------------------------------------------------------------------------
-class MasterPeakMeter : public juce::Component
+class MasterPeakMeter : public juce::Component, public juce::SettableTooltipClient
 {
 public:
     explicit MasterPeakMeter(Forge64Processor& processor);
     void paint(juce::Graphics& g) override;
+    void mouseDown(const juce::MouseEvent&) override { clipHoldL = clipHoldR = 0; highest = 0.f; repaint(); }
+    void refresh();
 
 private:
     Forge64Processor& proc;
     int clipHoldL = 0;
     int clipHoldR = 0;
+    float shownL = 0.f, shownR = 0.f, highest = 0.f;
 };
 
 // ---------------------------------------------------------------------------
@@ -80,11 +106,13 @@ private:
         void resized() override;
         void paint(juce::Graphics& g) override;
         void updateLabels(int fxType);
+        void refresh();
+        juce::Rectangle<int> meterArea() const { return { getWidth() - 13, 58, 5, getHeight() - 68 }; }
+        float shownLevel = 0.f;
 
         MixerFXPage& page;
         const int idx;
 
-        std::unique_ptr<juce::Label> titleLabel;
         std::unique_ptr<juce::ToggleButton> enableBtn;
         std::unique_ptr<juce::ComboBox> fxCombo, delayModeCombo;
 
@@ -97,14 +125,12 @@ private:
     Forge64Processor& proc;
     ModRingKnob::Services& svcs;
 
-    std::unique_ptr<juce::Viewport> viewport;
-    class Content;
-    std::unique_ptr<Content> content;
+    std::vector<juce::Rectangle<int>> cards;
+    void updateFaint();
 
     std::array<std::unique_ptr<AuxStrip>, 4> auxStrips;
 
     // Master bus section labels & toggle buttons
-    std::unique_ptr<juce::Label> masterTitle;
     std::unique_ptr<juce::Label> compSectionTitle;
     std::unique_ptr<juce::Label> eqSectionTitle;
     std::unique_ptr<juce::Label> outSectionTitle;
@@ -122,7 +148,8 @@ private:
     std::array<std::unique_ptr<juce::ComboBox>, 4> eqShapeCombos;
     std::array<std::unique_ptr<ModRingKnob>, 4> eqFreqKnobs, eqQKnobs;
     // Output & Saturation
-    std::unique_ptr<ModRingKnob> masterDriveKnob, masterVolKnob;
+    std::unique_ptr<ModRingKnob> masterDriveKnob, masterVolKnob, ceilingKnob;
+    std::unique_ptr<juce::ToggleButton> limiterEnable;
     std::unique_ptr<juce::ComboBox> driveColourCombo;
     std::unique_ptr<juce::ComboBox> chainOrderCombo;
     std::unique_ptr<MasterPeakMeter> masterPeakMeter;

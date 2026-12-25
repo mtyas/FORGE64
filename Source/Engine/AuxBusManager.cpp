@@ -95,6 +95,7 @@ void AuxBusManager::reset()
         auxMeters[i].store(0.f);
         auxGateTimer[i] = 0;
         auxGateEnv[i] = 0.f;
+        auxCompEnv[i] = 0.f;
         auxShimPhase[i] = 0.f;
         auxPitchPh[i] = 0.f;
         auxModPhase[i] = 0.f;
@@ -284,6 +285,23 @@ void AuxBusManager::processAux(int b, float* L, float* R, int n, const AuxBusPar
             juce::dsp::AudioBlock<float> blk(chPtrs, 2, (size_t) n);
             juce::dsp::ProcessContextReplacing<float> ctx(blk);
             phaser[b].process(ctx);
+            break;
+        }
+
+        case AUX_FX_COMP:
+        {
+            const float threshold = -40.f * juce::jlimit(0.f, 1.f, p.p1), slope = 1.f - 1.f / (1.f + 19.f * juce::jlimit(0.f, 1.f, p.p2));
+            const float attack = 1.f - std::exp(-1.f / ((1.f + 99.f * p.p3) * 0.001f * (float) sampleRate));
+            const float release = 1.f - std::exp(-1.f / ((10.f + 490.f * p.p4) * 0.001f * (float) sampleRate));
+            for (int i = 0; i < n; ++i)
+            {
+                const float peak = std::max(std::abs(L[i]), std::abs(R[i]));
+                const float over = juce::jmax(0.f, juce::Decibels::gainToDecibels(peak) - threshold) * slope;
+                auxCompEnv[b] += (over - auxCompEnv[b]) * (over > auxCompEnv[b] ? attack : release);
+                const float gain = auxCompEnv[b] < 0.001f ? 1.f : std::pow(10.f, -auxCompEnv[b] / 20.f);
+                L[i] *= gain;
+                R[i] *= gain;
+            }
             break;
         }
 

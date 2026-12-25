@@ -373,17 +373,17 @@ static int testSequencerAndPerformanceFeatures()
     // Render actual product pages for layout review.
     auto editor = std::make_unique<f64::Forge64Editor>(*proc);
     juce::TextButton* headerRecord = nullptr;
-    for (auto* child : editor->getChildren()) if (child->getComponentID() == "sequencerRecord") headerRecord = dynamic_cast<juce::TextButton*>(child);
+    for (auto* child : editor->getCanvas().getChildren()) if (child->getComponentID() == "sequencerRecord") headerRecord = dynamic_cast<juce::TextButton*>(child);
     check(headerRecord && headerRecord->getWidth() == 26 && headerRecord->getHeight() == 26 && headerRecord->getX() == 252,
           "square header record button follows the bank buttons");
     if (headerRecord)
     {
         headerRecord->onClick(); check(live.isPadRecording() && live.currentPattern().tracks[2].steps[4].active, "header starts overdub without clearing existing steps");
         juce::Label* status = nullptr;
-        for (auto* child : editor->getChildren()) if (child->getComponentID() == "recordingStatus") status = dynamic_cast<juce::Label*>(child);
+        for (auto* child : editor->getCanvas().getChildren()) if (child->getComponentID() == "recordingStatus") status = dynamic_cast<juce::Label*>(child);
         check(status && status->isVisible() && status->getText().contains("TRACK 3"), "recording has a visible track banner");
         juce::Component* frame = nullptr;
-        for (auto* child : editor->getChildren()) if (child->getComponentID() == "recordingPadFrame") frame = child;
+        for (auto* child : editor->getCanvas().getChildren()) if (child->getComponentID() == "recordingPadFrame") frame = child;
         check(frame && frame->isVisible() && !frame->hitTest(0,0), "recording pad frame is visible without blocking input");
         auto recordingImage = editor->createComponentSnapshot(editor->getLocalBounds());
         auto recordingFile = juce::File::getCurrentWorkingDirectory().getChildFile("build_win/feature-previews/recording.png");
@@ -395,7 +395,7 @@ static int testSequencerAndPerformanceFeatures()
     }
 
     f64::ModPanel* resetPanel = nullptr;
-    for (auto* child : editor->getChildren()) if (auto* panel = dynamic_cast<f64::ModPanel*>(child)) resetPanel = panel;
+    for (auto* child : editor->getCanvas().getChildren()) if (auto* panel = dynamic_cast<f64::ModPanel*>(child)) resetPanel = panel;
     if (resetPanel)
     {
         for (const int sourceSlot : {f64::slotLFO(0),f64::slotRnd(0)})

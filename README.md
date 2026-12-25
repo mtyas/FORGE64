@@ -13,16 +13,18 @@
 > ### ⚡ Quick Action & Links
 > - [📥 **Download Pre-Built Binaries (Windows / macOS / Linux)**](https://github.com/mtyas/FORGE64/releases/latest)
 > - [💻 **Live Lua 5.4 DSP Scripting & AI Prompting**](#-marquee-breakthrough-live-lua-54-dsp-scripting--ai-prompt-generator)
-> - [🎛️ **Studio Ecosystem Routing (Pairs Well With)**](#-pairs-well-with-studio-ecosystem-synergy)
+> - [🎛️ **Studio Ecosystem Routing (Pairs Well With)**](#️-pairs-well-with-studio-ecosystem-synergy)
 > - [🥁 **64-Pad Drum Matrix Breakdown**](#64-default-curated-pads-map)
 
 ---
 
 ## 🥁 Sonic Punch & Overview
 
-### New since v0.95
+### New in v0.96
 
-- **Step conditions.** The new **COND** lane plays a step on, say, the second of every four times round, only the first time, or only during a fill.
+- **New interface.** Every page fits without scrolling and scales with the window. Values have real units and can be typed; filter, EQ, compressor, LFO and envelope curves can be dragged; every control has help.
+- **Limiter controls**, renamable macros, and a working **Bus Compressor** aux effect.
+- **Step conditions.** The **WHEN** view plays a step on, say, the second of every four times round, only the first time, or only during a fill.
 - **Fills.** Press **FILL**, or automate `Sequencer Fill`.
 - **Drag MIDI and audio** from the sequencer page straight into your DAW: the last 1 to 16 bars, on the beat.
 - **Follows the song position.** Start playback anywhere and the patterns line up. Before, they always began at step 1.
@@ -34,7 +36,7 @@
 - Right-click a sequencer lock button to reset that variable on the selected track or randomize it at 10–100% strength. Both actions support Undo and preserve the rhythm.
 - Click the top-left FORGE64 logo for credits, version information, GPL v3 licence, and website, GitHub, and Ko-fi links.
 - Sequencer edits support Undo/Redo, with each drag treated as one action. Right-click a track name to copy or paste the whole track, including locks and track settings.
-- The **RATCH** lane sets 1–8 evenly spaced triggers per step. Drag vertically or use the mouse wheel; right-click the lane button to reset or randomize ratchets.
+- The **REPEAT** view sets 1–8 evenly spaced triggers per step. Drag vertically or use the mouse wheel; right-click the lane button to reset or randomize ratchets.
 - Stereo delay retains its stereo ratio in BPM sync mode. Choose 3:4, 1:1, 1:2, 2:3 or 3:2, ping-pong or multi-tap beneath the delay controls.
 - Each master EQ band has frequency, Q and gain controls, with bell or shelf selection. Drag a graph node horizontally for frequency and vertically for gain. The EQ appears first in the master console, beside a larger compressor graph and output/colour controls. Choose EQ before or after compression. EQ, filter and compressor graphs follow live modulation. Master drive builds gradually, with Tape, Tube, Transistor and Transformer colours and level compensation.
 - The small red record button after the bank tabs overdubs mouse and MIDI pad hits onto the selected track. Existing steps remain; a new hit replaces only its step. The track stays audible while recording. A breathing red frame surrounds the pad grid, a red banner names the recording track, and the record button lights brightly. Toggle off to finish; a completed take supports Undo.

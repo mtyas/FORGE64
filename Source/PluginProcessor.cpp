@@ -1,4 +1,5 @@
 #include "PluginProcessor.h"
+#include "Engine/ValueText.h"
 #include "PluginEditor.h"
 #include "Scripting/ScriptPresetManager.h"
 #include "Presets/SequencePresetManager.h"
@@ -33,13 +34,29 @@ juce::AudioProcessorValueTreeState::ParameterLayout Forge64Processor::makeParams
                           juce::NormalisableRange<float> range, float def)
     {
         params.push_back(std::make_unique<juce::AudioParameterFloat>(
-            juce::ParameterID { id, 1 }, juce::String(name), range, def));
+            juce::ParameterID { id, 1 }, juce::String(name), range, def,
+            ValueText::attributes(ValueText::unitOf(juce::String(id).fromLastOccurrenceOf("_", false, false)), range)));
     };
-    auto addI = [&params](juce::StringRef id, juce::StringRef name, int mn, int mx, int def)
+    // names: what the host shows for each value, starting at the lowest
+    auto addI = [&params](juce::StringRef id, juce::StringRef name, int mn, int mx, int def, juce::StringArray names = {})
     {
+        juce::AudioParameterIntAttributes attributes;
+        if (! names.isEmpty())
+            attributes = attributes.withStringFromValueFunction([names, mn](int v, int) { return names[v - mn]; })
+                                   .withValueFromStringFunction([names, mn, mx](const juce::String& text)
+                                   {
+                                       const int i = names.indexOf(text.trim(), true);
+                                       return i >= 0 ? mn + i : juce::jlimit(mn, mx, text.getTrailingIntValue());
+                                   });
         params.push_back(std::make_unique<juce::AudioParameterInt>(
-            juce::ParameterID { id, 1 }, juce::String(name), mn, mx, def));
+            juce::ParameterID { id, 1 }, juce::String(name), mn, mx, def, attributes));
     };
+    juce::StringArray chokeNames { "Off" }, busNames, channelNames { "Any" }, noteNames, sourceNames;
+    for (int i = 1; i <= kNumChokes; ++i) chokeNames.add(juce::String(i));
+    for (int i = 1; i <= kNumBuses; ++i) busNames.add("Bus " + juce::String(i));
+    for (int i = 1; i <= 16; ++i) channelNames.add(juce::String(i));
+    for (int i = 0; i < 128; ++i) noteNames.add(juce::MidiMessage::getMidiNoteName(i, true, true, 3));
+    for (int i = 0; i < (int) SRC_COUNT; ++i) sourceNames.add(padSourceTypeName(i));
 
     addF("master",  "Master Level",    { 0.f, 1.f, 0.001f },              0.8f);
     addF("revsize", "Reverb Size",     { 0.f, 1.f, 0.001f },              0.65f);
@@ -95,24 +112,24 @@ juce::AudioProcessorValueTreeState::ParameterLayout Forge64Processor::makeParams
         addF(id("sndb"), n + "Send B",    { 0.f, 1.f, 0.001f },              0.f);
         addF(id("sndc"), n + "Send C",    { 0.f, 1.f, 0.001f },              0.f);
         addF(id("sndd"), n + "Send D",    { 0.f, 1.f, 0.001f },              0.f);
-        addI(id("chok"), n + "Choke",     0, kNumChokes, defChoke);
-        addI(id("obus"), n + "Out Bus",   1, kNumBuses, 1);
-        addI(id("pmode"), n + "Mode",     0, 1, 0);
-        addI(id("mchan"), n + "MIDI Ch",  0, 16, 0);
-        addI(id("mnote"), n + "MIDI Note", 0, 127, juce::jmin(127, 36 + p));
-        addI(id("src"),  n + "Source",    0, (int) SRC_COUNT - 1, (int) SRC_LUA);
+        addI(id("chok"), n + "Choke",     0, kNumChokes, defChoke, chokeNames);
+        addI(id("obus"), n + "Out Bus",   1, kNumBuses, 1, busNames);
+        addI(id("pmode"), n + "Mode",     0, 1, 0, { "Drum Trigger", "Chromatic" });
+        addI(id("mchan"), n + "MIDI Ch",  0, 16, 0, channelNames);
+        addI(id("mnote"), n + "MIDI Note", 0, 127, juce::jmin(127, 36 + p), noteNames);
+        addI(id("src"),  n + "Source",    0, (int) SRC_COUNT - 1, (int) SRC_LUA, sourceNames);
 
         addF(id("satk"), n + "SMPL Atk",  { 0.0005f, 5.0f, 0.001f, 0.3f },  0.001f);
         addF(id("sdec"), n + "SMPL Dec",  { 0.005f, 10.0f, 0.001f, 0.3f },  1.0f);
         addF(id("ssus"), n + "SMPL Sus",  { 0.f, 1.f, 0.001f },              1.0f);
         addF(id("srel"), n + "SMPL Rel",  { 0.005f, 10.0f, 0.001f, 0.3f },  0.1f);
-        addI(id("ifx"),  n + "Insert FX", 0, 21, 0);
+        addI(id("ifx"),  n + "Insert FX", 0, 21, 0, insertFxNames());
         addF(id("ifx1"), n + "IFX P1",    { 0.f, 1.f, 0.001f },              0.5f);
         addF(id("ifx2"), n + "IFX P2",    { 0.f, 1.f, 0.001f },              0.5f);
         addF(id("ifx3"), n + "IFX P3",    { 0.f, 1.f, 0.001f },              0.5f);
         addF(id("ifx4"), n + "IFX P4",    { 0.f, 1.f, 0.001f },              0.5f);
 
-        addI(id("vcft"), n + "VCF Type",  0, 4,                              defVcfType);
+        addI(id("vcft"), n + "VCF Type",  0, 4,                              defVcfType, filterTypeNames());
         addF(id("vcfc"), n + "VCF Cut",   { 20.f, 20000.f, 0.1f, 0.25f },   defVcfCut);
         addF(id("vcfr"), n + "VCF Res",   { 0.1f, 10.f, 0.01f, 0.35f },     defVcfRes);
         addF(id("vcfe"), n + "VCF Env",   { -1.f, 1.f, 0.001f },            defVcfEnv);
@@ -417,7 +434,10 @@ MasterFXParams Forge64Processor::modulatedMasterParams(bool display) const
         result.eqFrequency[(size_t)band] = apply("m_eqf" + std::to_string(band), result.eqFrequency[(size_t)band], 20.f, 20000.f, true);
         result.eqQ[(size_t)band] = apply("m_eqq" + std::to_string(band), result.eqQ[(size_t)band], .1f, 12.f);
     }
-    result.drive = apply("m_drv", result.drive, 0.f, 1.f);
+    result.drive = apply("m_drv", auxManager.masterParams.drive, 0.f, 1.f);
+    if (! juce::approximatelyEqual(result.drive, auxManager.masterParams.drive))
+        result.driveOn = true; // a modulation can bring the drive in from zero
+    result.ceiling = apply("m_ceil", result.ceiling, -12.f, 0.f);
     return result;
 }
 
@@ -1411,6 +1431,7 @@ void Forge64Processor::runPadJob(void* self, int jobIndex)
     }
 
     proc.chains[(size_t) p].process(L, R, n, job.pp);
+    proc.grid().runtime(p).followShape(L, R, n, juce::jmax(1, (int) (proc.getSampleRate() * 0.01)));
 
     if (job.lastTail)
     {
@@ -1482,6 +1503,7 @@ bool Forge64Processor::applyLearnedControl(const juce::String& id, float value)
     else if (id == "m_eqlmg") p.eqLowMidGain = -12.f + value * 24.f;
     else if (id == "m_eqhmg") p.eqHiMidGain = -12.f + value * 24.f;
     else if (id == "m_eqhg") p.eqHighGain = -12.f + value * 24.f;
+    else if (id == "m_ceil") p.ceiling = -12.f + value * 12.f;
     else return false;
     return true;
 }

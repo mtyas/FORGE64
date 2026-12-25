@@ -116,6 +116,7 @@ void LFOSource::render(float* out, int n)
         }
         out[i] = un ? juce::jlimit(0.f, 1.f, v) : v;
     }
+    shownPhase.store((float) phase, std::memory_order_relaxed);
     endResetBlock();
 }
 
@@ -349,6 +350,12 @@ void EnvSource::render(float* out, int n)
     }
     advance(globalInst, out + position, n - position);
     triggerOffsets.clear();
+    {
+        const auto& in = globalInst;
+        const float length[] = { dly.load(), juce::jmax(0.0005f, atk.load()), hold.load(), juce::jmax(0.0005f, dec.load()), 0.2f, juce::jmax(0.0005f, rel.load()) };
+        shownPosition.store(in.stage < 0 || in.stage > 5 ? -1.f
+                            : (float) in.stage + (length[in.stage] > 0.f ? juce::jlimit(0.f, 0.999f, in.t / length[in.stage]) : 0.f), std::memory_order_relaxed);
+    }
     if (! enabled.load())
         std::fill_n(out, n, 0.f);
 }
@@ -490,6 +497,7 @@ void SeqSource::render(float* out, int n)
         mem += (target - mem) * (isQuant ? 1.f : coef);
         out[i] = (un || isQuant) ? mem : mem * 2.f - 1.f;
     }
+    shownStep.store(curStep, std::memory_order_relaxed);
 }
 
 juce::StringArray syncDivisionNames()

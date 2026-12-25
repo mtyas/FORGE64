@@ -15,6 +15,7 @@
 #include <vector>
 
 namespace f64 {
+class PadShapeView;
 
 class Forge64Processor;
 
@@ -117,10 +118,10 @@ private:
     juce::ComboBox *chokeCombo = nullptr, *busCombo = nullptr,
                    *modeCombo = nullptr, *chanCombo = nullptr, *noteCombo = nullptr;
     juce::ComboBox *ifxCombo = nullptr;
-    ConnectionList* connList = nullptr;
     std::unique_ptr<juce::FileChooser> chooser;
 
     WaveformDisplay* waveformDisplay = nullptr;
+    PadShapeView* shapeView = nullptr;
     VCFGraphView* vcfGraph = nullptr;
     EQGraphView* eqGraph = nullptr;
     CompGraphView* compGraph = nullptr;
@@ -134,7 +135,10 @@ private:
     ModRingKnob *satkKnob = nullptr, *sdecKnob = nullptr, *ssusKnob = nullptr, *srelKnob = nullptr;
     ModRingKnob *ifx1Knob = nullptr, *ifx2Knob = nullptr, *ifx3Knob = nullptr, *ifx4Knob = nullptr;
 
-    std::vector<juce::Label*> captions;
+    std::vector<juce::Label*> captions; // module, filter, EQ, compressor, insert effect, sends
+    std::vector<juce::Rectangle<int>> cards;
+    void updateFaint();
+    int shownIfx = -1;
     std::vector<juce::Label*> routeLabels;
     std::vector<ModRingKnob*> synthKnobsRow1, synthKnobsRow2, smplKnobsRow1, smplKnobsRow2;
     std::vector<ModRingKnob*> eqKnobs, dynKnobs, sendKnobs, ifxKnobs;

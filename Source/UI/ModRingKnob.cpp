@@ -1,5 +1,6 @@
 #include "ModRingKnob.h"
 #include "../Engine/MidiLearn.h"
+#include "../Engine/ValueText.h"
 
 namespace f64 {
 
@@ -12,13 +13,99 @@ ModRingKnob::ModRingKnob(juce::StringRef destId, juce::StringRef labelText,
     setTextBoxStyle(juce::Slider::NoTextBox, true, 0, 0);
     if (chip)
         setRange(0.0, 1.0, 0.01);
-    setTooltip(destId);
+    setHelp({});
 }
 
 ModRingKnob::~ModRingKnob()
 {
     stopTimer();
     services.unregisterKnob(this);
+}
+
+void ModRingKnob::setLabel(juce::StringRef newLabel)
+{
+    label = newLabel;
+    setInterceptsMouseClicks(label.isNotEmpty(), true);
+    setTitle(label);
+    repaint();
+}
+
+void ModRingKnob::setHelp(const juce::String& text)
+{
+    setTooltip((text.isEmpty() ? juce::String() : text + "\n\n")
+               + "Drag to turn, with Shift for fine steps. Click the value to type it. Double-click for the default. "
+                 "Right-click for MIDI learn and modulations. Drop a modulation source here to move it.");
+}
+
+float ModRingKnob::labelHeight() const { return compact() ? 14.f : 27.f; }
+
+juce::Rectangle<float> ModRingKnob::valueArea() const
+{
+    auto r = getLocalBounds().toFloat();
+    return compact() ? r.removeFromBottom(14.f) : r.removeFromBottom(13.f);
+}
+
+juce::String ModRingKnob::shownText() { return getTextFromValue(getValue()); }
+
+void ModRingKnob::refreshModulation()
+{
+    if (chip || ! isShowing())
+        return;
+    float sum = 0.f;
+    if (auto* m = services.matrix())
+        for (const auto& ring : m->ringsFor(dest))
+            sum += 1.f + ring.amount * (1.f + ModMatrix::shapeCurve(ring.now, ring.curve));
+    const bool learning = services.midiLearn() != nullptr && services.midiLearn()->isParamLearning(dest);
+    if (learning || std::abs(sum - shownModulation) > 0.002f)
+    {
+        shownModulation = learning ? -1.f : sum;
+        repaint();
+    }
+}
+
+void ModRingKnob::typeValue()
+{
+    if (chip || ! isEnabled() || typing != nullptr)
+        return;
+    typing = std::make_shared<juce::TextEditor>();
+    typing->setFont(uiFont(11.f));
+    typing->setJustification(juce::Justification::centred);
+    typing->setIndents(2, 0);
+    typing->setBorder({});
+    typing->setText(shownText(), false);
+    addAndMakeVisible(*typing);
+    typing->setBounds(valueArea().expanded(0.f, 1.5f).toNearestInt().constrainedWithin(getLocalBounds()));
+    typing->selectAll();
+    typing->onReturnKey = [this] { finishTyping(true); };
+    typing->onEscapeKey = [this] { finishTyping(false); };
+    typing->onFocusLost = [this] { finishTyping(true); };
+    if (typing->isShowing())
+        typing->grabKeyboardFocus();
+}
+
+void ModRingKnob::finishTyping(bool use)
+{
+    if (typing == nullptr)
+        return;
+    gesture.reset();
+    auto box = std::move(typing);
+    typing = nullptr;
+    const auto text = box->getText().trim();
+    if (use && text.isNotEmpty() && text != shownText())
+    {
+        const std::function<juce::String(double)> textAt = [this](double at) { return getTextFromValue(proportionOfLengthToValue(at)); };
+        double at = ValueText::positionOfName(text, textAt);
+        if (at < 0.0 && text.containsAnyOf("0123456789"))
+            at = ValueText::positionOf(text, textAt);
+        if (at >= 0.0)
+        {
+            const juce::Slider::ScopedDragNotification drag(*this);
+            setValue(proportionOfLengthToValue(at), juce::sendNotificationSync);
+        }
+    }
+    box->setVisible(false);
+    juce::MessageManager::callAsync([box] {}); // it may be the one that is calling us, so let it go later
+    repaint();
 }
 
 void ModRingKnob::paint(juce::Graphics& g)
@@ -41,182 +128,109 @@ void ModRingKnob::paint(juce::Graphics& g)
         return;
     }
 
-    // Top area for rotary dial, bottom for label & numeric value
-    const float labelH = (rc.getHeight() < 58.f) ? juce::jmin(18.f, rc.getHeight() * 0.36f) : 26.f;
+    if (label.isEmpty())
+        return;
+
+    const float labelH = labelHeight();
     auto knobArea = rc.withTrimmedBottom(labelH);
-    const float pad = (rc.getHeight() < 58.f) ? 3.f : 4.f;
-    const float knobSize = juce::jmax(4.f, juce::jmin(knobArea.getWidth() - pad * 2.f, knobArea.getHeight() - pad * 2.f));
-    auto kr = knobArea.withSizeKeepingCentre(knobSize, knobSize);
-
-    const float radius = kr.getWidth() * 0.5f;
+    const float size = juce::jmax(4.f, juce::jmin(knobArea.getWidth(), knobArea.getHeight(), 58.f) - 4.f);
+    const auto kr = knobArea.withSizeKeepingCentre(size, size);
+    const float radius = size * 0.5f;
     const auto centre = kr.getCentre();
+    const bool hot = isMouseOverOrDragging(true) || isDragOver;
+    const float strength = ! isEnabled() ? 0.35f : (faint && ! hot ? 0.5f : 1.f);
 
-    // Standard rotary sweep: 7 o'clock (-135 deg) to 5 o'clock (+135 deg)
     const float startAng = -juce::MathConstants<float>::pi * 0.75f;
-    const float endAng   =  juce::MathConstants<float>::pi * 0.75f;
-    auto ang = [&](float norm)
+    const auto ang = [&](float norm) { return startAng * (1.f - 2.f * juce::jlimit(0.f, 1.f, norm)); };
+    const auto arc = [&](float r, float from, float to, float width, juce::Colour c)
     {
-        return startAng + juce::jlimit(0.f, 1.f, norm) * (endAng - startAng);
+        if (std::abs(to - from) < 0.004f)
+            return;
+        juce::Path p;
+        p.addCentredArc(centre.x, centre.y, r, r, 0.f, ang(juce::jmin(from, to)), ang(juce::jmax(from, to)), true);
+        g.setColour(c.withMultipliedAlpha(strength));
+        g.strokePath(p, juce::PathStrokeType(width, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
     };
 
     const float v01 = (float) valueToProportionOfLength(getValue());
+    const bool twoSided = getMinimum() < -0.01 && getMaximum() > 0.01;
+    const float thin = juce::jlimit(2.f, 3.f, radius * 0.13f);
 
-    // 1. Dark outer track groove (forged metal channel)
-    {
-        juce::Path track;
-        track.addCentredArc(centre.x, centre.y, radius - 2.5f, radius - 2.5f, 0.f, startAng, endAng, true);
-        g.setColour(juce::Colour(0xFF0C0908));
-        g.strokePath(track, juce::PathStrokeType(3.5f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
-    }
+    // Track, then the value (two-sided ones grow from their middle)
+    arc(radius - 1.5f, 0.f, 1.f, thin, well().interpolatedWith(steel(), 0.35f));
+    arc(radius - 1.5f, twoSided ? (float) valueToProportionOfLength(0.0) : 0.f, v01, thin, accent());
 
-    // 2. Active illuminated value arc (molten fire arc with heat bloom)
-    const bool isBipolar = (getMinimum() < -0.01 && getMaximum() > 0.01) ||
-                           dest.contains("pan") || dest.contains("tune") ||
-                           dest.contains("lg") || dest.contains("mg") || dest.contains("hg");
-
-    const float zeroNorm = isBipolar ? (float) valueToProportionOfLength(0.0) : 0.f;
-    const float aFrom = ang(zeroNorm);
-    const float aTo   = ang(v01);
-
-    if (std::abs(aTo - aFrom) > 0.008f)
-    {
-        juce::Path valArc;
-        valArc.addCentredArc(centre.x, centre.y, radius - 2.5f, radius - 2.5f, 0.f,
-                             juce::jmin(aFrom, aTo), juce::jmax(aFrom, aTo), true);
-
-        // Radiant heat bloom
-        g.setColour(accentGlow().withAlpha(0.38f));
-        g.strokePath(valArc, juce::PathStrokeType(5.0f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
-
-        // Molten wire core
-        g.setColour(accent());
-        g.strokePath(valArc, juce::PathStrokeType(2.8f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
-    }
-
-    // 3. Modulation rings
-    float totalOff = 0.f;
+    // Modulation: how far each source reaches (faint) and where it is now (bright)
+    const float capR = radius - thin - 4.f;
+    bool modulated = false;
+    float offset = 0.f;
     if (auto* m = services.matrix())
     {
-        const auto rings = m->ringsFor(dest);
-        int k = 0;
-        for (const auto& ring : rings)
+        float ringR = radius - 1.5f - thin * 0.5f - 2.f;
+        for (const auto& ring : m->ringsFor(dest))
         {
             if (std::abs(ring.amount) < 0.005f)
                 continue;
-
-            const float rad = radius - 5.5f - (float) k * 2.8f;
-            if (rad < 6.f)
-                break;
-
+            modulated = true;
             const float sweep = ring.amount * ModMatrix::shapeCurve(ring.now, ring.curve);
-            totalOff += sweep;
-
-            const float a0 = ang(v01);
-            const float a1 = ang(clampRange(v01 + sweep, 0.f, 1.f));
-            if (std::abs(a1 - a0) > 0.008f)
-            {
-                juce::Path p;
-                p.addCentredArc(centre.x, centre.y, rad, rad, 0.f,
-                                juce::jmin(a0, a1), juce::jmax(a0, a1), true);
-                g.setColour(slotColour(ring.slot).withAlpha(0.92f));
-                g.strokePath(p, juce::PathStrokeType(2.4f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
-            }
-            ++k;
-        }
-
-        if (! rings.empty())
-        {
-            const float ae = ang(clampRange(v01 + totalOff, 0.f, 1.f));
-            const float pr = radius - 5.5f;
-            const float dotX = centre.x + std::sin(ae) * pr;
-            const float dotY = centre.y - std::cos(ae) * pr;
-            g.setColour(accentHot());
-            g.fillEllipse(dotX - 2.5f, dotY - 2.5f, 5.f, 5.f);
+            offset += sweep;
+            if (ringR < capR - 6.f)
+                continue;
+            const auto c = slotColour(ring.slot);
+            arc(ringR, v01 - (ring.now < 0.f ? std::abs(ring.amount) : 0.f), v01 + ring.amount, 1.6f, c.withAlpha(0.28f));
+            arc(ringR, v01, juce::jlimit(0.f, 1.f, v01 + sweep), 2.f, c);
+            ringR -= 2.4f;
         }
     }
 
-    // 4. Inner knob cap: Machined forged steel dial with metallic bevel
-    const float innerRad = radius - 5.5f;
-    auto capBounds = kr.reduced(5.5f);
+    // Cap and pointer
+    g.setColour((isDragOver ? activeFill() : panelHi().brighter(hot ? 0.14f : 0.05f)).withMultipliedAlpha(strength));
+    g.fillEllipse(juce::Rectangle<float>(capR * 2.f, capR * 2.f).withCentre(centre));
+    g.setColour((isDragOver ? accent() : line().brighter(0.25f)).withMultipliedAlpha(strength));
+    g.drawEllipse(juce::Rectangle<float>(capR * 2.f, capR * 2.f).withCentre(centre), 1.f);
+    const auto at = [&](float norm, float r) { return juce::Point<float>(centre.x + std::sin(ang(norm)) * r, centre.y - std::cos(ang(norm)) * r); };
+    g.setColour(accentHot().withMultipliedAlpha(strength));
+    g.drawLine({ at(v01, capR * 0.35f), at(v01, capR - 1.f) }, 2.f);
+    if (modulated)
+        g.fillEllipse(juce::Rectangle<float>(4.5f, 4.5f).withCentre(at(v01 + offset, radius - 1.5f)));
 
-    // Bevel rim
-    g.setColour(steel().darker(0.2f));
-    g.fillEllipse(capBounds);
-    g.setColour(juce::Colour(0xFF3F322D));
-    g.drawEllipse(capBounds, 1.2f);
-
-    // Inner dial face
-    auto faceBounds = capBounds.reduced(2.0f);
-    g.setGradientFill(juce::ColourGradient(panelHi().brighter(0.18f), centre.x, faceBounds.getY(),
-                                           juce::Colour(0xFF140E0D), centre.x, faceBounds.getBottom(), false));
-    g.fillEllipse(faceBounds);
-    g.setColour(isDragOver ? accent() : line().brighter(0.15f));
-    g.drawEllipse(faceBounds, isDragOver ? 2.0f : 1.0f);
-
-    // 5. Hot metal pointer needle with glowing molten tip
-    const float pa = ang(v01);
-    const float pStartR = innerRad * 0.22f;
-    const float pEndR   = innerRad * 0.82f;
-    const float tipX = centre.x + std::sin(pa) * pEndR;
-    const float tipY = centre.y - std::cos(pa) * pEndR;
-
-    // Glowing tip bloom
-    g.setColour(accentGlow().withAlpha(0.6f));
-    g.fillEllipse(tipX - 3.f, tipY - 3.f, 6.f, 6.f);
-
-    // Needle body
-    g.setColour(accentHot());
-    g.drawLine(centre.x + std::sin(pa) * pStartR,
-               centre.y - std::cos(pa) * pStartR,
-               tipX, tipY, 2.2f);
-
-    // Center forged rivet
-    g.setColour(panelHi().darker(0.35f));
-    g.fillEllipse(centre.x - 3.f, centre.y - 3.f, 6.f, 6.f);
-    g.setColour(line());
-    g.drawEllipse(centre.x - 3.f, centre.y - 3.f, 6.f, 6.f, 1.f);
-
-    // 6. Label & Value text
-    auto labelRc = rc.removeFromBottom(labelH);
-    if (labelH >= 20.f)
+    // Name and value. A small knob shows its value in place of the name while it is touched.
+    auto text = rc.removeFromBottom(labelH);
+    const auto name = [&](juce::Rectangle<float> r)
     {
-        auto titleRc = labelRc.removeFromTop(labelH * 0.52f);
-        g.setFont(uiFont(9.5f, true));
-        g.setColour(dim().brighter(0.35f));
-        g.drawText(label, titleRc, juce::Justification::centred);
-
-        auto valRc = labelRc;
-        g.setFont(uiFont(8.5f));
-        g.setColour(isMouseOverOrDragging() ? accentHot() : dim());
-        g.drawText(getTextFromValue(getValue()), valRc, juce::Justification::centred);
-    }
+        g.setFont(uiFont(10.f, true));
+        g.setColour(txt().withMultipliedAlpha(0.82f * strength));
+        g.drawFittedText(label, r.toNearestInt(), juce::Justification::centred, 1, 0.7f);
+    };
+    const auto value = [&](juce::Rectangle<float> r)
+    {
+        if (typing != nullptr)
+            return;
+        g.setFont(uiFont(10.5f));
+        g.setColour((hot ? accentHot() : dim()).withMultipliedAlpha(strength));
+        g.drawFittedText(shownText(), r.toNearestInt(), juce::Justification::centred, 1, 0.7f);
+    };
+    if (compact())
+        hot ? value(text) : name(text);
     else
     {
-        g.setFont(uiFont(8.5f, true));
-        g.setColour(dim().brighter(0.35f));
-        g.drawText(label, labelRc, juce::Justification::centred);
+        name(text.removeFromTop(14.f));
+        value(text);
     }
 
-    // 7. MIDI Learn pulsating aura or mapped CC dot
-    if (services.midiLearn() != nullptr)
+    if (auto* learn = services.midiLearn())
     {
-        if (services.midiLearn()->isParamLearning(dest))
+        if (learn->isParamLearning(dest))
         {
             const float pulse = 0.5f + 0.5f * std::sin((float) juce::Time::getMillisecondCounter() * 0.009f);
             g.setColour(accentHot().withAlpha(0.35f + 0.55f * pulse));
-            g.drawEllipse(kr.expanded(2.5f), 2.5f);
+            g.drawEllipse(kr.expanded(1.f), 2.f);
         }
-        else if (services.midiLearn()->getBoundCC(dest) >= 0)
+        else if (learn->getBoundCC(dest) >= 0)
         {
             g.setColour(accentHot());
-            g.fillEllipse(kr.getRight() - 5.f, kr.getY() + 2.f, 3.5f, 3.5f);
+            g.fillEllipse(kr.getRight() - 3.f, kr.getY(), 4.f, 4.f);
         }
-    }
-
-    if (! isEnabled())
-    {
-        g.setColour(ui::bg().withAlpha(0.62f));
-        g.fillRoundedRectangle(rc, 4.f);
     }
 }
 
@@ -225,26 +239,36 @@ void ModRingKnob::mouseDown(const juce::MouseEvent& e)
     if (! chip && e.mods.isLeftButtonDown())
         if (auto* learn = services.midiLearn(); learn != nullptr && learn->currentLearningTarget() == "ANY")
             learn->startLearning(dest);
-    if (isWheelDragging)
-    {
-        stopTimer();
-        isWheelDragging = false;
-        stoppedDragging();
-    }
     if (chip)
     {
         if (e.mods.isLeftButtonDown())
             showConnMenu();
         return;
     }
-    Slider::mouseDown(e);
+    stopTimer();
+    gesture.reset();
+    moved = false;
+    lastDragX = e.position.x;
+    lastDragY = e.position.y;
+    dragPosition = valueToProportionOfLength(getValue());
 }
 
 void ModRingKnob::mouseDrag(const juce::MouseEvent& e)
 {
-    if (chip)
+    if (chip || ! isEnabled() || e.mods.isPopupMenu())
         return;
-    Slider::mouseDrag(e);
+    if (gesture == nullptr)
+    {
+        if (e.getDistanceFromDragStart() < 2)
+            return;
+        gesture = std::make_unique<juce::Slider::ScopedDragNotification>(*this);
+        moved = true;
+    }
+    const double by = (lastDragY - e.position.y) + (e.position.x - lastDragX);
+    lastDragX = e.position.x;
+    lastDragY = e.position.y;
+    dragPosition = juce::jlimit(0.0, 1.0, dragPosition + by * (e.mods.isShiftDown() ? 0.0005 : 0.005));
+    setValue(proportionOfLengthToValue(dragPosition), juce::sendNotificationSync);
 }
 
 void ModRingKnob::mouseUp(const juce::MouseEvent& e)
@@ -256,61 +280,50 @@ void ModRingKnob::mouseUp(const juce::MouseEvent& e)
         showConnMenu();
         return;
     }
-    Slider::mouseUp(e);
+    gesture.reset();
+    if (! moved && e.getNumberOfClicks() == 1 && valueArea().contains(e.position))
+        typeValue();
+    repaint();
 }
 
-void ModRingKnob::mouseDoubleClick(const juce::MouseEvent&)
+void ModRingKnob::mouseDoubleClick(const juce::MouseEvent& e)
 {
-    if (chip)
+    if (chip || ! isEnabled() || valueArea().contains(e.position))
         return;
-    const bool isBip = (getMinimum() < -0.01 && getMaximum() > 0.01) ||
-                       dest.contains("pan") || dest.contains("tune") ||
-                       dest.contains("lg") || dest.contains("mg") || dest.contains("hg");
-    setValue(isBip ? 0.0 : getMinimum(), juce::sendNotificationAsync);
+    const juce::Slider::ScopedDragNotification drag(*this);
+    setValue(getDefaultValue(), juce::sendNotificationSync);
 }
 
-void ModRingKnob::mouseWheelMove(const juce::MouseEvent&, const juce::MouseWheelDetails& wheel)
+void ModRingKnob::mouseWheelMove(const juce::MouseEvent& e, const juce::MouseWheelDetails& wheel)
 {
     if (chip || ! isEnabled() || ! isScrollWheelEnabled())
         return;
     if (auto* learn = services.midiLearn(); learn != nullptr && learn->currentLearningTarget() == "ANY")
         learn->startLearning(dest);
 
-    const float delta = (wheel.deltaY != 0.0f ? wheel.deltaY : wheel.deltaX);
-    if (std::abs(delta) < 0.00001f)
+    const double delta = (std::abs(wheel.deltaY) > std::abs(wheel.deltaX) ? wheel.deltaY : -wheel.deltaX) * (wheel.isReversed ? -1.0 : 1.0);
+    if (std::abs(delta) < 0.00001)
         return;
-
-    if (! isWheelDragging)
+    if (gesture == nullptr)
     {
-        isWheelDragging = true;
-        startedDragging();
+        gesture = std::make_unique<juce::Slider::ScopedDragNotification>(*this);
+        dragPosition = valueToProportionOfLength(getValue());
     }
-
     startTimer(350);
-
-    const double range = getMaximum() - getMinimum();
-    if (range > 0.0)
+    dragPosition = juce::jlimit(0.0, 1.0, dragPosition + delta * (e.mods.isShiftDown() ? 0.02 : 0.15));
+    const double before = getValue();
+    setValue(proportionOfLengthToValue(dragPosition), juce::sendNotificationSync);
+    if (getInterval() > 0.0 && juce::approximatelyEqual(getValue(), before) && getInterval() / (getMaximum() - getMinimum()) > 0.02)
     {
-        double step = getInterval();
-        if (step <= 0.0)
-            step = range * 0.015;
-
-        double deltaVal = (double) delta * range * 0.12;
-        if (std::abs(deltaVal) < step)
-            deltaVal = (delta > 0.0f ? step : -step);
-
-        setValue(juce::jlimit(getMinimum(), getMaximum(), getValue() + deltaVal), juce::sendNotificationSync);
+        setValue(before + (delta > 0.0 ? getInterval() : -getInterval()), juce::sendNotificationSync); // coarse steps: one per click
+        dragPosition = valueToProportionOfLength(getValue());
     }
 }
 
 void ModRingKnob::timerCallback()
 {
     stopTimer();
-    if (isWheelDragging)
-    {
-        isWheelDragging = false;
-        stoppedDragging();
-    }
+    gesture.reset();
 }
 
 void ModRingKnob::showConnMenu()
@@ -333,7 +346,8 @@ void ModRingKnob::showConnMenu()
         menu.addSeparator();
     }
 
-    menu.addItem(12, "Reset to Default Value");
+    menu.addItem(13, "Type a Value... (" + shownText() + ")");
+    menu.addItem(12, "Reset to Default (" + getTextFromValue(getDefaultValue()) + ")");
 
     auto* m = services.matrix();
     if (m != nullptr)
@@ -354,6 +368,7 @@ void ModRingKnob::showConnMenu()
     }
 
     juce::Component::SafePointer<ModRingKnob> safe(this);
+    menu.setLookAndFeel(&getLookAndFeel());
     menu.showMenuAsync(juce::PopupMenu::Options().withTargetComponent(this),
                        [safe, m, ml](int result)
     {
@@ -371,11 +386,11 @@ void ModRingKnob::showConnMenu()
         }
         else if (result == 12)
         {
-            const bool isBip = (safe->getMinimum() < -0.01 && safe->getMaximum() > 0.01) ||
-                               safe->dest.contains("pan") || safe->dest.contains("tune") ||
-                               safe->dest.contains("lg") || safe->dest.contains("mg") || safe->dest.contains("hg");
-            safe->setValue(isBip ? 0.0 : safe->getDefaultValue(), juce::sendNotificationAsync);
+            const juce::Slider::ScopedDragNotification drag(*safe);
+            safe->setValue(safe->getDefaultValue(), juce::sendNotificationSync);
         }
+        else if (result == 13)
+            safe->typeValue();
         else if (result >= 100 && m != nullptr)
         {
             const int idx = result - 100;
