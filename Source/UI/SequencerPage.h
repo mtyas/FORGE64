@@ -1,5 +1,7 @@
 #pragma once
 #include <JuceHeader.h>
+#include "PresetBox.h"
+#include "../Presets/SequencePresetManager.h"
 #include "../Engine/StepSequencer.h"
 #include "../Engine/AudioCapture.h"
 #include "UICommon.h"
@@ -63,17 +65,19 @@ private:
 
     std::unique_ptr<juce::Label> patternBarLabel;
     std::array<std::unique_ptr<juce::TextButton>, 16> patternBtns;
-    std::unique_ptr<juce::ComboBox> presetCombo;
+    std::unique_ptr<PresetBox> presetCombo;
+    juce::TextButton previousPreset { "<" }, nextPreset { ">" };
+    std::vector<SequencePresetManager::Listed> listedPresets;
     std::unique_ptr<juce::TextButton> saveSeqBtn;
     std::unique_ptr<juce::TextButton> copyBtn, pasteBtn, clearBtn, randBtn;
     std::array<std::unique_ptr<juce::TextButton>, 4> pageBtns;
 
     void refreshPresetCombo();
     void promptSaveSequence();
-    void confirmLoadPreset(int id, const juce::String& name, std::function<void()> loadAction);
+    void loadListedPreset(int index);
+    void showFileMenu();
     void importSequenceFile();
     void exportSequenceFile();
-    int lastLoadedPresetId = 0;
 
     // Lock View & Quick Edit mode controls
     std::unique_ptr<juce::TextButton> ratchetLockBtn, conditionLockBtn;

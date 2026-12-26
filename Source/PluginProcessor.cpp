@@ -244,7 +244,7 @@ Forge64Processor::Forge64Processor()
     sequencer.clearCurrentPattern();
 }
 
-Forge64Processor::~Forge64Processor() = default;
+Forge64Processor::~Forge64Processor() { preview.reset(); }
 
 void Forge64Processor::triggerAudition(int pad, float velocity, bool recordable)
 {
@@ -253,6 +253,25 @@ void Forge64Processor::triggerAudition(int pad, float velocity, bool recordable)
     lastTriggeredPad.store(pad);
     const juce::SpinLock::ScopedLockType sl(auditionLock);
     AuditionTrigger trigger; trigger.pad = pad; trigger.vel = velocity; trigger.recordable = recordable;
+    auditionQueue.push_back(trigger);
+}
+
+void Forge64Processor::holdAudition(int pad, float velocity, bool recordable)
+{
+    if (pad < 0 || pad >= kNumPads)
+        return;
+    lastTriggeredPad.store(pad);
+    const juce::SpinLock::ScopedLockType sl(auditionLock);
+    AuditionTrigger trigger; trigger.pad = pad; trigger.vel = velocity; trigger.recordable = recordable; trigger.held = true;
+    auditionQueue.push_back(trigger);
+}
+
+void Forge64Processor::releaseAudition(int pad)
+{
+    if (pad < 0 || pad >= kNumPads)
+        return;
+    const juce::SpinLock::ScopedLockType sl(auditionLock);
+    AuditionTrigger trigger; trigger.pad = pad; trigger.release = true;
     auditionQueue.push_back(trigger);
 }
 
@@ -457,29 +476,7 @@ void Forge64Processor::fillPadParams(int pad, PadParams& out, float modScale)
             cached = { v, par->convertFrom0to1(v) };
         return cached.value;
     };
-    auto getI = [&](int k) -> int { return (int) std::lround((double) getF(k)); };
-
-    out.level = getF(0);  out.pan = getF(1);  out.tune = getF(2);  out.decay = getF(3);
-    out.eqLF = getF(4);   out.eqLG = getF(5); out.eqMF = getF(6);  out.eqMG = getF(7);
-    out.eqHF = getF(8);   out.eqHG = getF(9);
-    out.cThr = getF(10);  out.cRat = getF(11); out.cAtk = getF(12); out.cRel = getF(13);
-    out.drive = getF(14);
-    out.fxType = getI(15);
-    out.fx1 = getF(16);   out.fx2 = getF(17); out.fx3 = getF(18);  out.fx4 = getF(19);
-    out.fx5 = getF(20);
-    out.sendA = getF(21); out.sendB = getF(22);
-    out.sendC = getF(23); out.sendD = getF(24);
-    out.choke = getI(25); out.outBus = getI(26);
-    out.mode = getI(27);  out.mchan = getI(28); out.mnote = getI(29); out.srcType = getI(30);
-    out.smplAtk = getF(31); out.smplDec = getF(32); out.smplSus = getF(33); out.smplRel = getF(34);
-    out.ifxType = getI(35);
-    out.ifx1 = getF(36);  out.ifx2 = getF(37); out.ifx3 = getF(38);  out.ifx4 = getF(39);
-    out.vcfType = getI(40);
-    out.vcfCut  = getF(41);
-    out.vcfRes  = getF(42);
-    out.vcfEnv  = getF(43);
-    out.cMg     = getF(44);
-    out.vcfDrive = getF(45);
+    assignPadParams(out, getF);
 }
 
 // ---------------------------------------------------------------------------
@@ -649,17 +646,7 @@ void Forge64Processor::processBlock(juce::AudioBuffer<float>& buffer, juce::Midi
     {
         lastTriggeredPad.store(padIndex);
         padTriggerSerial.fetch_add(1);
-        modPtr->resetSourcesForPad(padIndex, sampleOffset);
-        for (int i = 0; i < kNumEnv; ++i)
-        {
-            if (auto* env = dynamic_cast<EnvSource*>(modPtr->sourceAt(slotEnv(i))))
-            {
-                const int tp = env->triggerPad.load();
-                const int tn = env->triggerNote.load();
-                if ((tp == -1 && tn == -1) || tp == padIndex || (tn >= 0 && tn == noteNum))
-                    env->scheduleTrigger(sampleOffset);
-            }
-        }
+        modPtr->hitPad(padIndex, noteNum, sampleOffset);
     };
 
     // 3) Effective (modulated) pad parameters.
@@ -705,6 +692,8 @@ void Forge64Processor::processBlock(juce::AudioBuffer<float>& buffer, juce::Midi
                 sequencer.recordPadHit(cp, re.vel, re.pos, bpm, (float)(re.note - eff[(size_t)cp].mnote));
                 notePlayed(re.note, re.vel, re.pos);
                 retriggerEnvsForPad(cp, re.note, re.pos);
+                lastMidiPad.store(cp);
+                midiPadSerial.fetch_add(1);
             }
             else
             {
@@ -722,6 +711,8 @@ void Forge64Processor::processBlock(juce::AudioBuffer<float>& buffer, juce::Midi
                         sequencer.recordPadHit(p, re.vel, re.pos, bpm);
                         notePlayed(re.note, re.vel, re.pos);
                         retriggerEnvsForPad(p, re.note, re.pos);
+                        lastMidiPad.store(p);
+                        midiPadSerial.fetch_add(1);
                     }
                 }
             }
@@ -738,10 +729,27 @@ void Forge64Processor::processBlock(juce::AudioBuffer<float>& buffer, juce::Midi
     }
 
     // Drain UI mouse audition triggers into padEvents
+    const auto letGo = [&](int p) { padEvents[(size_t) p].push_back({ 0, { p, 0.f, eff[(size_t) p].mnote, 1, true } }); };
+    for (int p = 0; p < kNumPads; ++p)
+        if (auto& left = auditionLeft[(size_t) p]; left > 0 && (left -= n) <= 0)
+        {
+            left = 0;
+            letGo(p);
+        }
     {
         const juce::SpinLock::ScopedLockType sl(auditionLock);
         for (const auto& a : auditionQueue)
         {
+            // Drum samples play to their end; only what would go on forever is let go
+            const bool endless = a.pad >= 0 && a.pad < kNumPads && eff[(size_t) a.pad].srcType == SRC_SAMPLE
+                && (eff[(size_t) a.pad].mode == 1 || gridPtr->runtime(a.pad).loopOn.load());
+            if (a.release)
+            {
+                if (endless) letGo(a.pad);
+                continue;
+            }
+            if (endless)
+                auditionLeft[(size_t) a.pad] = a.held ? 0 : (int) (0.5 * getSampleRate());
             if (a.pad >= 0 && a.pad < kNumPads)
             {
                 if (a.recordable) sequencer.recordPadHit(a.pad, a.vel, 0, bpm);
@@ -1528,7 +1536,16 @@ void Forge64Processor::loadFactoryKit(int kitIndex)
             par->setValueNotifyingHost(par->convertTo0to1(val));
     };
 
-    // First reset all 64 pads to their default core presets cleanly
+    // The kits are made from the sounds that the pads have in a new project, so samples, scripts and other sounds go first.
+    // How the pads are played and where they go stays: MIDI notes and channels, outputs
+    PresetManager::copyTreeInPlace(kitRoot.getChildWithName("PADS"), PadGrid::makeDefaultTree());
+    for (int p = 0; p < kNumPads; ++p)
+        for (const auto& def : kPadParams)
+            if (const juce::String base(def.base); base != "mnote" && base != "mchan" && base != "obus")
+                if (auto* parameter = apvts.getParameter(padParamId(p, base)))
+                    parameter->setValueNotifyingHost(parameter->getDefaultValue());
+
+    // Then all 64 pads get their default core presets
     for (int p = 0; p < kNumPads; ++p)
     {
         const auto pre = PadGrid::getDefaultPadPreset(p);
@@ -1946,7 +1963,81 @@ void Forge64Processor::resetAllMidiNotes()
         resetPadMidiNote(p);
 }
 
+static const juce::Identifier kPresetNames[] = { "kitPreset", "bankPreset0", "bankPreset1", "bankPreset2", "bankPreset3" };
+
+juce::String Forge64Processor::wholeState()
+{
+    updateKitRoot();
+    auto copy = kitRoot.createCopy();
+    for (const char* ofTheWindow : { "uiWidth", "uiHeight", "editorFollowsMidi" })
+        copy.removeProperty(ofTheWindow, nullptr);
+    return copy.toXmlString(juce::XmlElement::TextFormat().singleLine());
+}
+
+bool Forge64Processor::changeEverything(const std::function<bool()>& change)
+{
+    auto before = wholeState();
+    const bool ok = change();
+    apvts.copyState();
+    if (ok)
+    {
+        beforePresets.push_back(std::move(before));
+        if (beforePresets.size() > 8)
+            beforePresets.erase(beforePresets.begin());
+        undoManager.clearUndoHistory(); // its steps belong to what was there before
+    }
+    return ok;
+}
+
+bool Forge64Processor::undoLastChange()
+{
+    apvts.copyState();
+    if (undoManager.undo())
+    {
+        syncScripts();
+        return true;
+    }
+    if (beforePresets.empty())
+        return false;
+    const auto before = beforePresets.back();
+    beforePresets.pop_back();
+    restoreState(before.toRawUTF8(), (int) before.getNumBytesAsUTF8());
+    undoManager.clearUndoHistory();
+    return true;
+}
+
+bool Forge64Processor::redoLastChange()
+{
+    if (! undoManager.redo())
+        return false;
+    syncScripts();
+    return true;
+}
+
+// Undo brings a pad's script back as text: compile what changed
+void Forge64Processor::syncScripts()
+{
+    for (int p = 0; p < kNumPads; ++p)
+    {
+        const auto st = gridPtr->padState(p);
+        const auto script = st.getProperty("script", "").toString();
+        const bool on = (bool) st.getProperty("scriptOn", false);
+        if (luaEngine.codeOf(p) != script || luaEngine.wantedOn(p) != on)
+            luaEngine.setScript(p, script, on);
+    }
+}
+
 void Forge64Processor::getStateInformation(juce::MemoryBlock& destData)
+{
+    updateKitRoot();
+    if (auto xml = kitRoot.createXml())
+    {
+        juce::MemoryOutputStream os(destData, false);
+        xml->writeTo(os, {});
+    }
+}
+
+void Forge64Processor::updateKitRoot()
 {
     // Flush parameter changes and refresh the snapshot after replaceState().
     kitRoot.removeChild(kitRoot.getChildWithName("PARAMS"), nullptr);
@@ -1955,6 +2046,7 @@ void Forge64Processor::getStateInformation(juce::MemoryBlock& destData)
     // Save UI dimensions
     kitRoot.setProperty("uiWidth", lastUIWidth, nullptr);
     kitRoot.setProperty("uiHeight", lastUIHeight, nullptr);
+    kitRoot.setProperty("editorFollowsMidi", editorFollowsMidi.load(), nullptr);
 
     // Save midi learn, sequencer and aux FX into kitRoot before serializing
     kitRoot.removeChild(kitRoot.getChildWithName("MIDI_LEARN"), nullptr);
@@ -1965,15 +2057,15 @@ void Forge64Processor::getStateInformation(juce::MemoryBlock& destData)
     kitRoot.appendChild(auxManager.serialize(), nullptr);
     kitRoot.removeChild(kitRoot.getChildWithName("PERFORMANCE_XY"), nullptr);
     kitRoot.appendChild(serializeXYLoops(), nullptr);
-
-    if (auto xml = kitRoot.createXml())
-    {
-        juce::MemoryOutputStream os(destData, false);
-        xml->writeTo(os, {});
-    }
 }
 
 void Forge64Processor::setStateInformation(const void* data, int sizeInBytes)
+{
+    beforePresets.clear(); // they belong to another project
+    restoreState(data, sizeInBytes);
+}
+
+void Forge64Processor::restoreState(const void* data, int sizeInBytes)
 {
     auto xml = juce::XmlDocument::parse(juce::String::fromUTF8((const char*) data, (size_t) sizeInBytes));
     if (! xml || xml->getTagName() != kitRoot.getType().toString())
@@ -1987,6 +2079,12 @@ void Forge64Processor::setStateInformation(const void* data, int sizeInBytes)
         lastUIWidth = (int) incoming.getProperty("uiWidth", 1200);
     if (incoming.hasProperty("uiHeight"))
         lastUIHeight = (int) incoming.getProperty("uiHeight", 800);
+
+    if (incoming.hasProperty("editorFollowsMidi"))
+        editorFollowsMidi = (bool) incoming.getProperty("editorFollowsMidi");
+    for (const auto& name : kPresetNames)
+        if (incoming.hasProperty(name)) kitRoot.setProperty(name, incoming.getProperty(name), nullptr);
+        else                            kitRoot.removeProperty(name, nullptr);
 
     auto params = incoming.getChildWithName("PARAMS");
     if (params.isValid())

@@ -338,10 +338,10 @@ Forge64Editor::Forge64Editor(Forge64Processor& p)
         auto b = std::make_unique<BankTabButton>(bankNames[i]);
         ui::styleButton(*b);
         b->setClickingTogglesState(true);
-        b->setTooltip("Show bank " + juce::String(bankNames[i]) + " (pads "
+        b->setTooltip("Show the pads of bank " + juce::String(bankNames[i]) + " (pads "
                       + juce::String(i * kPadsPerBank + 1) + "-"
                       + juce::String((i + 1) * kPadsPerBank) + "). Right-click to load/save bank presets.");
-        b->onClick = [this, i] { setBank(i); };
+        b->onClick = [this, i] { showPadsOfBank(i); };
         b->onRightClick = [this, i](const juce::MouseEvent&)
         {
             setBank(i);
@@ -391,9 +391,7 @@ Forge64Editor::Forge64Editor(Forge64Processor& p)
     undoBtn->onClick = [this]
     {
         processor.undoLastChange();
-        if (seqPage) seqPage->refreshFromSequencer();
-        if (sequencerDrawer) sequencerDrawer->updateTrackInfo();
-        if (grid) grid->repaint();
+        refreshAfterUndo();
     };
     canvas.addAndMakeVisible(undoBtn.get());
 
@@ -401,10 +399,8 @@ Forge64Editor::Forge64Editor(Forge64Processor& p)
     redoBtn->setTooltip("Redo parameter gesture (Ctrl+Y)");
     redoBtn->onClick = [this]
     {
-        processor.getUndoManager().redo();
-        if (seqPage) seqPage->refreshFromSequencer();
-        if (sequencerDrawer) sequencerDrawer->updateTrackInfo();
-        if (grid) grid->repaint();
+        processor.redoLastChange();
+        refreshAfterUndo();
     };
     canvas.addAndMakeVisible(redoBtn.get());
 
@@ -440,6 +436,11 @@ Forge64Editor::Forge64Editor(Forge64Processor& p)
 
     grid = std::make_unique<PadGridView>(processor, *this);
     canvas.addChildComponent(grid.get());
+    ModulePresetManager::forgetSounds(); // files may have come since the last window
+    presetBar = std::make_unique<PresetBar>(processor);
+    presetBar->onLoaded = [this](bool ok) { afterPresetOp(ok); };
+    presetBar->onKitFile = [this](const juce::File& f) { lastKit = f; };
+    canvas.addChildComponent(presetBar.get());
 
     mixerPage = std::make_unique<MixerFXPage>(processor, *this);
     canvas.addChildComponent(mixerPage.get());
@@ -510,6 +511,7 @@ Forge64Editor::Forge64Editor(Forge64Processor& p)
     setBank(0);
     setPage(Page_Grid);
     refreshRecordingStatus();
+    seenMidiPads = processor.getMidiPadSerial();
     startTimerHz(30);
     isInitialized = true;
     canvas.sendLookAndFeelChange(); // number boxes were made before they had this look
@@ -530,6 +532,7 @@ Forge64Editor::~Forge64Editor()
     seqPage.reset();
     mixerPage.reset();
     padEdit.reset();
+    presetBar.reset();
     grid.reset();
     modPanel.reset();
     masterAtt.reset();
@@ -637,20 +640,16 @@ bool Forge64Editor::keyPressed(const juce::KeyPress& key)
         if (key.getKeyCode() == 'Z' || key.getKeyCode() == 'z')
         {
             if (key.getModifiers().isShiftDown())
-                processor.getUndoManager().redo();
+                processor.redoLastChange();
             else
                 processor.undoLastChange();
-            if (seqPage) seqPage->refreshFromSequencer();
-            if (sequencerDrawer) sequencerDrawer->updateTrackInfo();
-            if (grid) grid->repaint();
+            refreshAfterUndo();
             return true;
         }
         if (key.getKeyCode() == 'Y' || key.getKeyCode() == 'y')
         {
-            processor.getUndoManager().redo();
-            if (seqPage) seqPage->refreshFromSequencer();
-            if (sequencerDrawer) sequencerDrawer->updateTrackInfo();
-            if (grid) grid->repaint();
+            processor.redoLastChange();
+            refreshAfterUndo();
             return true;
         }
     }
@@ -677,7 +676,10 @@ void Forge64Editor::layoutCenter()
         sequencerDrawer->toFront(false);
     }
     if (grid && currentPage == Page_Grid)
+    {
+        if (presetBar) presetBar->setBounds(r.removeFromTop(34));
         grid->setBounds(r);
+    }
     if (padEdit && currentPage == Page_PadEdit)
         padEdit->setBounds(r);
     if (mixerPage && currentPage == Page_MixerFX)
@@ -737,6 +739,9 @@ void Forge64Editor::setPage(ActivePage p)
             grid->refreshPads();
     }
 
+    if (presetBar)
+        presetBar->setVisible(p == Page_Grid);
+
     if (mixerPage)
         mixerPage->setVisible(p == Page_MixerFX);
 
@@ -789,6 +794,7 @@ void Forge64Editor::timerCallback()
     const int mb = processor.uiBank().load();
     if (mb != currentBank)
         setBank(mb);
+    followPlayedPad();
 
     for (auto* k : knobList)
         k->refreshModulation();
@@ -800,9 +806,64 @@ void Forge64Editor::setBank(int b)
     processor.uiBank().store(currentBank);
     if (grid)
         grid->setBank(currentBank);
+    if (presetBar)
+        presetBar->setBank(currentBank);
     for (int i = 0; i < kNumBanks; ++i)
         if (bankBtns[(size_t) i])
             bankBtns[(size_t) i]->setToggleState(i == currentBank, juce::dontSendNotification);
+}
+
+// A click on A, B, C or D: back to the pads, with the same place selected in that bank
+void Forge64Editor::showPadsOfBank(int b)
+{
+    const int place = activePad() % kPadsPerBank;
+    setBank(b);
+    setPage(Page_Grid);
+    if (selectedPad >= 0)
+    {
+        selectPad(currentBank * kPadsPerBank + place);
+        grid->setSelected(selectedPad);
+    }
+}
+
+// With FOLLOW KEYS on, the pad editor (or the selection on the pads page) goes to the pad that was played last over MIDI
+void Forge64Editor::followPlayedPad()
+{
+    const auto serial = processor.getMidiPadSerial();
+    if (serial == seenMidiPads)
+        return;
+    seenMidiPads = serial;
+    const int pad = processor.getLastMidiPad();
+    if (! processor.editorFollowsMidi.load() || pad < 0 || (currentPage != Page_PadEdit && currentPage != Page_Grid)
+        || juce::Desktop::getInstance().getNumDraggingMouseSources() > 0
+        || juce::ModalComponentManager::getInstance()->getNumModalComponents() > 0)
+        return;
+    if (currentPage == Page_PadEdit)
+    {
+        if (padEdit == nullptr || padEdit->padIndex() == pad || padEdit->isBusy())
+            return;
+        zoomedPad = pad;
+    }
+    selectPad(pad);
+    if (pad / kPadsPerBank != currentBank)
+        setBank(pad / kPadsPerBank);
+    if (currentPage == Page_PadEdit) rebuildPadEditor(false);
+    else                             grid->setSelected(pad);
+}
+
+void Forge64Editor::refreshAfterUndo()
+{
+    if (seqPage) seqPage->refreshFromSequencer();
+    if (sequencerDrawer) sequencerDrawer->updateTrackInfo();
+    if (grid) grid->refreshPads();
+    if (presetBar) presetBar->refresh();
+    if (padEdit && currentPage == Page_PadEdit && ! padEdit->isPLockMode()) padEdit->refreshSound();
+}
+
+void Forge64Editor::browsePresets(bool kits)
+{
+    setPage(Page_Grid);
+    presetBar->browse(kits);
 }
 
 void Forge64Editor::selectPad(int globalPad)
@@ -817,7 +878,7 @@ void Forge64Editor::padClicked(int globalPad)
     setPage(Page_PadEdit);
 }
 
-void Forge64Editor::rebuildPadEditor()
+void Forge64Editor::rebuildPadEditor(bool fade)
 {
     padEdit = std::make_unique<PadEditor>(processor, *this, zoomedPad,
                                           [this] { showGrid(); });
@@ -836,8 +897,11 @@ void Forge64Editor::rebuildPadEditor()
     layoutCenter();
     if (sequencerDrawer)
         sequencerDrawer->toFront(false);
-    padEdit->setAlpha(0.f);
-    animator.fadeIn(padEdit.get(), 140);
+    if (fade)
+    {
+        padEdit->setAlpha(0.f);
+        animator.fadeIn(padEdit.get(), 140);
+    }
 }
 
 void Forge64Editor::showGrid()
@@ -862,6 +926,8 @@ void Forge64Editor::afterPresetOp(bool ok)
                                                "FORGE64 by mtyas", processor.presets().lastError());
     if (grid)
         grid->refreshPads();
+    if (presetBar)
+        presetBar->refresh();
     if (zoomedPad >= 0)
         rebuildPadEditor();
     if (seqPage)
@@ -876,22 +942,8 @@ void Forge64Editor::afterPresetOp(bool ok)
 void Forge64Editor::showKitMenu()
 {
     juce::PopupMenu menu;
-    juce::PopupMenu factoryMenu;
-    const auto factoryKits = processor.getFactoryKitNames();
-    for (int i = 0; i < factoryKits.size(); ++i)
-        factoryMenu.addItem(100 + i, factoryKits[i]);
-    menu.addSubMenu("Factory Kits", factoryMenu);
-    auto bankNames = PresetManager::getAvailableBankNames();
-    if (! bankNames.isEmpty())
-    {
-        juce::PopupMenu factoryBankMenu;
-        for (int i = 0; i < bankNames.size(); ++i)
-            factoryBankMenu.addItem(200 + i, bankNames[i]);
-        menu.addSubMenu("Factory Banks (Load into Bank A)", factoryBankMenu);
-    }
-
+    menu.addItem(5, "Browse Kits...");
     menu.addSeparator();
-
     menu.addItem(1, "Load Kit from File...");
     menu.addItem(2, lastKit == juce::File() ? "Save Kit As..."
                                             : "Save Kit (" + lastKit.getFileName() + ")");
@@ -902,27 +954,12 @@ void Forge64Editor::showKitMenu()
     juce::Component::SafePointer<Forge64Editor> safe(this);
     menu.setLookAndFeel(&getLookAndFeel());
     menu.showMenuAsync(juce::PopupMenu::Options().withTargetComponent(kitBtn.get()),
-                       [safe, factoryKits, bankNames](int result)
+                       [safe](int result)
     {
         if (safe == nullptr)
             return;
-        if (result >= 100 && result < 100 + factoryKits.size())
-        {
-            safe->processor.loadFactoryKit(result - 100);
-            safe->lastKit = juce::File();
-            safe->afterPresetOp(true);
-        }
-        else if (result >= 200 && result < 200 + bankNames.size())
-        {
-            const int idx = result - 200;
-            auto f = PresetManager::getBankFileByName(bankNames[idx]);
-            if (f.existsAsFile())
-            {
-                safe->processor.presets().loadBank(f, 0);
-                safe->setBank(0);
-                safe->afterPresetOp(true);
-            }
-        }
+        if (result == 5)
+            safe->browsePresets(true);
         else if (result == 1)
             safe->doLoadKit();
         else if (result == 2)
@@ -946,6 +983,8 @@ void Forge64Editor::showBankMenu()
 {
     static const char* letters[kNumBanks] = { "A", "B", "C", "D" };
     juce::PopupMenu menu;
+    menu.addItem(4, juce::String("Browse Banks for ") + letters[currentBank] + "...");
+    menu.addSeparator();
     menu.addItem(1, juce::String("Load Bank into ") + letters[currentBank] + "...");
     menu.addItem(2, juce::String("Save Bank ") + letters[currentBank] + " As...");
 
@@ -958,22 +997,10 @@ void Forge64Editor::showBankMenu()
     menu.addItem(3, juce::String("Reset MIDI Notes for Bank ") + letters[currentBank]
                     + " (" + startName + " - " + endName + " / " + juce::String(startNote) + "-" + juce::String(endNote) + ")");
 
-    auto bankNames = PresetManager::getAvailableBankNames();
-    if (! bankNames.isEmpty())
-    {
-        menu.addSeparator();
-        juce::PopupMenu factoryMenu;
-        for (int i = 0; i < bankNames.size(); ++i)
-        {
-            factoryMenu.addItem(100 + i, bankNames[i]);
-        }
-        menu.addSubMenu("Factory / Installed Banks", factoryMenu);
-    }
-
     juce::Component::SafePointer<Forge64Editor> safe(this);
     menu.setLookAndFeel(&getLookAndFeel());
     menu.showMenuAsync(juce::PopupMenu::Options().withTargetComponent(bankMenuBtn.get()),
-                       [safe, bankNames](int result)
+                       [safe](int result)
     {
         if (safe == nullptr)
             return;
@@ -984,13 +1011,7 @@ void Forge64Editor::showBankMenu()
             safe->processor.resetBankMidiNotes(safe->currentBank);
             safe->afterPresetOp(true);
         }
-        else if (result >= 100 && result < 100 + bankNames.size())
-        {
-            const int idx = result - 100;
-            auto f = PresetManager::getBankFileByName(bankNames[idx]);
-            if (f.existsAsFile())
-                safe->afterPresetOp(safe->processor.presets().loadBank(f, safe->currentBank));
-        }
+        else if (result == 4) safe->browsePresets(false);
     });
 }
 
@@ -1037,8 +1058,14 @@ void Forge64Editor::doLoadKit()
         const auto f = fc.getResult();
         if (f == juce::File())
             return;
-        safe->lastKit = f;
-        safe->afterPresetOp(safe->processor.presets().loadKit(f));
+        const bool ok = safe->processor.changeEverything([&] { return safe->processor.presets().loadKit(f); });
+        if (ok)
+        {
+            safe->lastKit = f;
+            for (const char* name : { "kitPreset", "bankPreset0", "bankPreset1", "bankPreset2", "bankPreset3" })
+                safe->processor.getKit().removeProperty(name, nullptr);
+        }
+        safe->afterPresetOp(ok);
     });
 }
 
@@ -1079,7 +1106,11 @@ void Forge64Editor::doLoadBank()
             return;
         const auto f = fc.getResult();
         if (f != juce::File())
-            safe->afterPresetOp(safe->processor.presets().loadBank(f, bank));
+        {
+            const bool ok = safe->processor.changeEverything([&] { return safe->processor.presets().loadBank(f, bank); });
+            if (ok) safe->processor.getKit().removeProperty("bankPreset" + juce::String(bank), nullptr);
+            safe->afterPresetOp(ok);
+        }
     });
 }
 

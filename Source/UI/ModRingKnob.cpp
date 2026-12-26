@@ -32,6 +32,12 @@ void ModRingKnob::setLabel(juce::StringRef newLabel)
 
 void ModRingKnob::setHelp(const juce::String& text)
 {
+    if (dest.isEmpty())
+    {
+        setTooltip((text.isEmpty() ? juce::String() : text + "\n\n")
+                   + "Drag to turn, with Shift for fine steps. Click the value to type it. Double-click for the default.");
+        return;
+    }
     setTooltip((text.isEmpty() ? juce::String() : text + "\n\n")
                + "Drag to turn, with Shift for fine steps. Click the value to type it. Double-click for the default. "
                  "Right-click for MIDI learn and modulations. Drop a modulation source here to move it.");
@@ -236,7 +242,7 @@ void ModRingKnob::paint(juce::Graphics& g)
 
 void ModRingKnob::mouseDown(const juce::MouseEvent& e)
 {
-    if (! chip && e.mods.isLeftButtonDown())
+    if (! chip && dest.isNotEmpty() && e.mods.isLeftButtonDown())
         if (auto* learn = services.midiLearn(); learn != nullptr && learn->currentLearningTarget() == "ANY")
             learn->startLearning(dest);
     if (chip)
@@ -298,7 +304,7 @@ void ModRingKnob::mouseWheelMove(const juce::MouseEvent& e, const juce::MouseWhe
 {
     if (chip || ! isEnabled() || ! isScrollWheelEnabled())
         return;
-    if (auto* learn = services.midiLearn(); learn != nullptr && learn->currentLearningTarget() == "ANY")
+    if (auto* learn = services.midiLearn(); dest.isNotEmpty() && learn != nullptr && learn->currentLearningTarget() == "ANY")
         learn->startLearning(dest);
 
     const double delta = (std::abs(wheel.deltaY) > std::abs(wheel.deltaX) ? wheel.deltaY : -wheel.deltaX) * (wheel.isReversed ? -1.0 : 1.0);
@@ -330,7 +336,7 @@ void ModRingKnob::showConnMenu()
 {
     juce::PopupMenu menu;
 
-    auto* ml = services.midiLearn();
+    auto* ml = dest.isNotEmpty() ? services.midiLearn() : nullptr;
     if (ml != nullptr)
     {
         const int boundCC = ml->getBoundCC(dest);
@@ -349,7 +355,7 @@ void ModRingKnob::showConnMenu()
     menu.addItem(13, "Type a Value... (" + shownText() + ")");
     menu.addItem(12, "Reset to Default (" + getTextFromValue(getDefaultValue()) + ")");
 
-    auto* m = services.matrix();
+    auto* m = dest.isNotEmpty() ? services.matrix() : nullptr;
     if (m != nullptr)
     {
         const auto rings = m->ringsFor(dest);
@@ -403,7 +409,7 @@ void ModRingKnob::showConnMenu()
 
 bool ModRingKnob::isInterestedInDragSource(const SourceDetails& details)
 {
-    return details.description.toString().startsWith("f64mod:");
+    return dest.isNotEmpty() && details.description.toString().startsWith("f64mod:");
 }
 
 void ModRingKnob::itemDropped(const SourceDetails& details)

@@ -38,6 +38,7 @@ public:
     void setTempo(double bpm, bool isPlaying);
     void handleMidiMessage(const juce::MidiMessage& m);
     void resetSourcesForPad(int pad, int sampleOffset);
+    void hitPad(int pad, int note, int sampleOffset); // starts the sources and envelopes that follow this pad
     void renderSources(int n, const std::array<float, kNumMacros>* performanceValues = nullptr);
     void computeOffsets();
     float displayOffsetFor(const std::string& dest) const;
@@ -58,6 +59,8 @@ public:
     void setSeqStep(int slot, int step, float v);
     void retriggerSource(int slot);
     void syncAllFromTrees();
+    int version() const { return changes.load(); } // differs after every change of a source or connection
+    double getTempo() const { return tempo; }
     ModSource* sourceAt(int slot) { return sources[(size_t) slot].get(); }
     juce::ValueTree sourceState(int slot) const { return sources[(size_t) slot]->state; }
     float sourceAverage(int slot) const { return (slot >= 0 && slot < kNumSlots) ? srcAvg[(size_t) slot].load() : 0.f; }
@@ -103,6 +106,7 @@ private:
     double tempo = 120.0;
     bool transportPlaying = false;
     std::atomic<bool> anyEnabled { false };
+    std::atomic<int> changes { 0 };
     std::atomic<float> midiLatch[kNumMidiSrc] {};
 };
 

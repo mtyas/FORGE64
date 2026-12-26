@@ -78,7 +78,7 @@ void MasterEQGraphView::paint(juce::Graphics& g)
         double magnitude = 1.0;
         for (auto* c : bands) magnitude *= c->getMagnitudeForFrequency(f, sr);
         const float y = juce::jlimit(r.getY(), r.getBottom(), yOf((float) (20.0 * std::log10(juce::jmax(0.00001, magnitude)))));
-        curve.isEmpty() ? curve.startNewSubPath(x, y) : curve.lineTo(x, y);
+        x <= r.getX() ? curve.startNewSubPath(x, y) : curve.lineTo(x, y); // isEmpty() stays true until there is a line
     }
     auto fill = curve;
     fill.lineTo(r.getRight(), yOf(0.f));

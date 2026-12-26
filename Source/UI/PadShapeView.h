@@ -1,18 +1,19 @@
 #pragma once
 #include <JuceHeader.h>
-#include "../Engine/PadGrid.h"
+#include "../Engine/PadPreview.h"
 #include "UICommon.h"
 
 namespace f64 {
 
-// The outline of a pad's last hit, as it leaves the pad's effects. Click to hear the pad.
+// What a hit on this pad looks like as it leaves the pad's effects: the last one or, if the sound has changed since, the next. Click to hear it.
 class PadShapeView : public juce::Component, public juce::SettableTooltipClient, private juce::Timer
 {
 public:
-    PadShapeView(PadGrid& g, int p, std::function<juce::Colour()> c) : grid(g), pad(p), colour(std::move(c))
+    PadShapeView(PadPreview& s, int p, std::function<juce::Colour()> c) : source(s), pad(p), colour(std::move(c))
     {
-        setTooltip("The loudness of this pad's last hit over 640 ms, after its filter, EQ, compressor and insert effect. Click to play it.");
+        setTooltip("The loudness of this pad over its first 640 ms, after its filter, EQ, compressor and insert effect. It follows the knobs. Click to play it, higher up for louder.");
         setMouseCursor(juce::MouseCursor::PointingHandCursor);
+        known = source.get(pad, shape);
         startTimerHz(30);
     }
 
@@ -32,14 +33,6 @@ public:
         g.drawRoundedRectangle(r, 4.f, 1.f);
         r.reduce(8.f, 5.f);
 
-        const auto& rt = grid.runtime(pad);
-        if (! rt.shapeKnown.load())
-        {
-            g.setColour(ui::dim());
-            g.setFont(uiFont(12.f));
-            g.drawText("Click here or press PLAY to hear and see this pad", r, juce::Justification::centred);
-            return;
-        }
         auto scale = r.removeFromBottom(12.f);
         g.setFont(uiFont(9.5f));
         constexpr int bins = PadRuntime::kShapeBins;
@@ -52,10 +45,13 @@ public:
             g.setColour(ui::dim());
             g.drawText(juce::String(ms) + (ms == 0 ? " ms" : ""), juce::Rectangle<float>(x + 3.f, scale.getY(), 40.f, 12.f), juce::Justification::centredLeft);
         }
+        if (! known)
+            return;
+        const auto heights = PadPreview::heights(shape);
         juce::Path top, bottom;
         for (int i = 0; i < bins; ++i)
         {
-            const float v = std::sqrt(juce::jlimit(0.f, 1.f, rt.shape[(size_t) i].load(std::memory_order_relaxed)));
+            const float v = heights[(size_t) i];
             const float x = r.getX() + ((float) i + 0.5f) * step, h = juce::jmax(0.5f, v * r.getHeight() * 0.5f);
             i == 0 ? top.startNewSubPath(r.getX(), r.getCentreY() - h) : top.lineTo(x, r.getCentreY() - h);
             i == 0 ? bottom.startNewSubPath(r.getX(), r.getCentreY() + h) : bottom.lineTo(x, r.getCentreY() + h);
@@ -63,7 +59,7 @@ public:
         juce::Path whole = top;
         for (int i = bins - 1; i >= 0; --i)
         {
-            const float v = std::sqrt(juce::jlimit(0.f, 1.f, rt.shape[(size_t) i].load(std::memory_order_relaxed)));
+            const float v = heights[(size_t) i];
             whole.lineTo(r.getX() + ((float) i + 0.5f) * step, r.getCentreY() + juce::jmax(0.5f, v * r.getHeight() * 0.5f));
         }
         whole.closeSubPath();
@@ -80,15 +76,16 @@ private:
     {
         if (! isShowing())
             return;
-        float sum = 0.f;
-        for (auto& s : grid.runtime(pad).shape) sum = sum * 1.01f + s.load(std::memory_order_relaxed);
-        if (! juce::approximatelyEqual(sum, shown)) { shown = sum; repaint(); }
+        PadPreview::Shape now {};
+        const bool any = source.get(pad, now);
+        if (any != known || now != shape) { known = any; shape = now; repaint(); }
     }
 
-    PadGrid& grid;
+    PadPreview& source;
     int pad;
     std::function<juce::Colour()> colour;
-    float shown = -1.f;
+    PadPreview::Shape shape {};
+    bool known = false;
 };
 
 } // namespace f64

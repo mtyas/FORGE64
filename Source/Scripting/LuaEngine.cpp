@@ -489,6 +489,8 @@ void LuaEngine::setScript(int pad, const juce::String& code, bool enable)
 {
     if (pad < 0 || pad >= kNumPads)
         return;
+    slots[(size_t) pad].code = code;
+    slots[(size_t) pad].wanted = enable;
 
     // Compile before taking the lock, so the audio thread never waits for the compiler
     juce::String err;

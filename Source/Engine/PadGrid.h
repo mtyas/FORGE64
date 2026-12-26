@@ -3,13 +3,42 @@
 #include "PadDefs.h"
 #include "SampleManager.h"
 #include "KitImport.h"
+#include <array>
 #include <atomic>
+#include <cmath>
 #include <vector>
 
 namespace f64 {
 
 constexpr int kMaxLayers = 16;
 enum LayerMode { LAYER_VELOCITY = 0, LAYER_ROUND_ROBIN, LAYER_RANDOM };
+
+// Keeps the loudest value of every stretch of a hit: the outline of its sound
+struct ShapeFollower
+{
+    template <size_t bins>
+    void restart(std::array<std::atomic<float>, bins>& shape)
+    {
+        bin = samples = 0;
+        for (auto& s : shape) s.store(0.f, std::memory_order_relaxed);
+    }
+    template <size_t bins>
+    void follow(std::array<std::atomic<float>, bins>& shape, const float* l, const float* r, int n, int samplesPerBin)
+    {
+        for (int i = 0; i < n && bin < (int) bins;)
+        {
+            const int run = std::min(n - i, samplesPerBin - samples);
+            float peak = shape[(size_t) bin].load(std::memory_order_relaxed);
+            for (int k = i; k < i + run; ++k)
+                peak = std::max(peak, std::max(std::abs(l[k]), std::abs(r[k])));
+            shape[(size_t) bin].store(peak, std::memory_order_relaxed);
+            i += run;
+            samples += run;
+            if (samples >= samplesPerBin) { samples = 0; ++bin; }
+        }
+    }
+    int bin = 1 << 20, samples = 0; // nothing to follow until the first hit
+};
 
 // Per-pad state that the audio thread touches lives here as atomics;
 // everything persistent lives in the PADS ValueTree.
@@ -29,28 +58,17 @@ struct PadRuntime
     std::array<std::atomic<float>, kShapeBins> shape {};
     std::atomic<bool>    shapeKnown { false };
     int64_t              shapeStamp = 0;         // the rest: the pad's render thread only
-    int                  shapeBin = kShapeBins, shapeSamples = 0;
+    ShapeFollower        shapeFollower;
 
     void followShape(const float* l, const float* r, int n, int samplesPerBin)
     {
         if (const auto stamp = lastHitStamp.load(std::memory_order_relaxed); stamp != shapeStamp)
         {
             shapeStamp = stamp;
-            shapeBin = shapeSamples = 0;
-            for (auto& s : shape) s.store(0.f, std::memory_order_relaxed);
+            shapeFollower.restart(shape);
             shapeKnown.store(true, std::memory_order_relaxed);
         }
-        for (int i = 0; i < n && shapeBin < kShapeBins;)
-        {
-            const int run = std::min(n - i, samplesPerBin - shapeSamples);
-            float peak = shape[(size_t) shapeBin].load(std::memory_order_relaxed);
-            for (int k = i; k < i + run; ++k)
-                peak = std::max(peak, std::max(std::abs(l[k]), std::abs(r[k])));
-            shape[(size_t) shapeBin].store(peak, std::memory_order_relaxed);
-            i += run;
-            shapeSamples += run;
-            if (shapeSamples >= samplesPerBin) { shapeSamples = 0; ++shapeBin; }
-        }
+        shapeFollower.follow(shape, l, r, n, samplesPerBin);
     }
     std::atomic<int>     lastNote { 60 };
     std::atomic<bool>    scriptOn { false };
@@ -166,7 +184,11 @@ public:
     void addLayers(int pad, const juce::Array<juce::File>& files);
     void clearLayers(int pad);
     int  getNumLayers(int pad) const;                   // 0 = no sample, 1 = a single one
+    // "sampleStart", "sampleEnd", "loopStart" or "loopEnd", 0..1 of the sample. A start stays before its end. Can be undone.
+    void setSamplePoint(int pad, const juce::Identifier& which, double position);
+    juce::UndoManager* undo() const { return apvts != nullptr ? apvts->undoManager : nullptr; }
     static bool canLoad(const juce::File& f);
+    static juce::String sampleWildcard(); // for file dialogs
 
     // Cuts the pad's sample at its hits and spreads the slices over this pad and the next ones.
     int  countSlices(int pad) const;

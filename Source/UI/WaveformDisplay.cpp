@@ -15,6 +15,7 @@ WaveformDisplay::WaveformDisplay(PadGrid& grid, int padIndex)
         padGrid.padState(pad).setProperty("loopOn", isLoop, nullptr);
         padGrid.runtime(pad).loopOn.store(isLoop);
         repaint();
+        if (onPointsMoved) onPointsMoved();
     };
     addAndMakeVisible(loopBtn.get());
 
@@ -154,6 +155,7 @@ void WaveformDisplay::updateMarkers()
     auto st = padGrid.padState(pad);
     if (st.isValid())
     {
+        const auto before = std::make_tuple(startFrac, endFrac, loopStartFrac, loopEndFrac, isLoop, isRev);
         startFrac     = (float) (double) st.getProperty("sampleStart", 0.0);
         endFrac       = (float) (double) st.getProperty("sampleEnd", 1.0);
         loopStartFrac = (float) (double) st.getProperty("loopStart", 0.0);
@@ -163,6 +165,8 @@ void WaveformDisplay::updateMarkers()
 
         loopBtn->setToggleState(isLoop, juce::dontSendNotification);
         revBtn->setToggleState(isRev, juce::dontSendNotification);
+        if (before != std::make_tuple(startFrac, endFrac, loopStartFrac, loopEndFrac, isLoop, isRev))
+            repaint();
     }
 }
 
@@ -398,6 +402,8 @@ void WaveformDisplay::mouseDown(const juce::MouseEvent& e)
         recomputePeaks();
         repaint();
     }
+    else if (activeDrag != None)
+        if (auto* undo = padGrid.undo()) undo->beginNewTransaction();
 }
 
 void WaveformDisplay::mouseDrag(const juce::MouseEvent& e)
@@ -421,32 +427,10 @@ void WaveformDisplay::mouseDrag(const juce::MouseEvent& e)
     }
 
     const float frac = xToFrac((float) e.x, left, width);
-    auto st = padGrid.padState(pad);
-
-    if (activeDrag == HandleStart)
-    {
-        startFrac = std::min(frac, endFrac - 0.001f);
-        st.setProperty("sampleStart", startFrac, nullptr);
-        padGrid.runtime(pad).sampleStart.store(startFrac);
-    }
-    else if (activeDrag == HandleEnd)
-    {
-        endFrac = std::max(frac, startFrac + 0.001f);
-        st.setProperty("sampleEnd", endFrac, nullptr);
-        padGrid.runtime(pad).sampleEnd.store(endFrac);
-    }
-    else if (activeDrag == HandleLoopStart)
-    {
-        loopStartFrac = std::min(frac, loopEndFrac - 0.001f);
-        st.setProperty("loopStart", loopStartFrac, nullptr);
-        padGrid.runtime(pad).loopStart.store(loopStartFrac);
-    }
-    else if (activeDrag == HandleLoopEnd)
-    {
-        loopEndFrac = std::max(frac, loopStartFrac + 0.001f);
-        st.setProperty("loopEnd", loopEndFrac, nullptr);
-        padGrid.runtime(pad).loopEnd.store(loopEndFrac);
-    }
+    padGrid.setSamplePoint(pad, activeDrag == HandleStart ? "sampleStart" : activeDrag == HandleEnd ? "sampleEnd"
+                              : activeDrag == HandleLoopStart ? "loopStart" : "loopEnd", frac);
+    updateMarkers();
+    if (onPointsMoved) onPointsMoved();
     repaint();
 }
 

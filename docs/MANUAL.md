@@ -109,16 +109,17 @@ The Pad Grid provides immediate access to all 64 pads organized in four banks of
 
 ### Pad Operations
 - **Audition Hit**: Left-click any pad to trigger a preview hit at standard velocity.
-- **Select / Edit Pad**: Click `EDIT` on any pad to jump directly to the Pad Editor.
+- **Select / Edit Pad**: Click `EDIT` on any pad to jump directly to the Pad Editor. The bank buttons `A` to `D` bring you back to the pads from any page.
+- **Kits and banks**: The row above the pads chooses a kit (all 64 pads, effects and mix) or a bank (the 16 pads shown). See [chapter 10](#10-preset-hierarchy--file-management).
 - **Mute / Solo (`M` / `S`)**: Mute or solo pads independently. Soloing overrides non-soloed pads.
-- **Sample Drag & Drop**: Drag any `.wav`, `.aif`, `.flac`, or `.ogg` file from your desktop or file browser directly onto a pad to immediately switch it to sample playback. Drop several files at once to make layers.
+- **Sample Drag & Drop**: Drag any `.wav`, `.aif`, `.flac`, or `.ogg` file from your desktop or file browser directly onto a pad to switch it to sample playback. On the **PAD EDIT** page you can drop anywhere, and the sample goes to the pad you are editing. Drop several files at once to make layers.
 - **Layers**: A pad can hold up to 16 samples. Right-click it and use **Load Sample** (pick several files) or **Add Layers**, then choose how they play under **Layers**: by velocity (the first file is the softest), round robin, or random without repeats. All layers share the pad's start, end and loop points.
 - **Import a Kit**: Right-click a pad and use **Import Kit** for an SFZ (`.sfz`) or DecentSampler (`.dspreset`) kit, or a folder of one-shots; you can also drop the file or folder on a pad. FORGE64 tells you what it found and which pads it will replace, then puts the sounds on the pads in order, or each on the pad that plays its MIDI key. Velocity or round-robin layers, choke groups, level, tuning and pan come along; envelopes, filters and extra microphones do not. In a folder, files named like `Snare_v1`, `Snare_v2` or `Hat_rr1`, `Hat_rr2` become layers of one pad. Kits you import refer to the sample files where they are, so keep them there.
 - **Slice Sample Across Pads**: Right-click a pad with a drum loop on it. FORGE64 finds the hits and puts one on each of the following pads (up to 16), after telling you which pads it will replace. The slices share a choke group, so each one cuts the one before, as in the loop.
 - **Duck**: Right-click a pad and choose another pad under **Duck > When this pad hits**. Every hit there turns this pad and its sends down by the chosen amount, and it comes back over the release time. It also works when the other pad is muted, so a silent pad can do the pumping.
 - **Pitch Wheel and MPE**: A pad in **Chromatic** mode plays chords of up to 8 notes on its MIDI channel. Right-click it and choose how far the pitch wheel bends under **Pitch Wheel** (Off to 48 semitones). With **MPE** on, it takes channels 2 to 16 instead (except channels that other chromatic pads have to themselves), so that each finger on an MPE controller bends its own note, and pressing harder makes that note up to twice as loud. Channel 1 bends all notes by up to 2 semitones. Pads with a script play one note at a time and follow the last one.
 - **Pad Copy (Alt + Drag)**: Hold `Alt` and drag one pad onto another to duplicate its entire sound design, parameters, and script.
-- **Pad picture and colour**: Each pad shows the shape of its last hit. Its colour follows the kind of sound (kicks, snares, hats, toms...); choose your own with the colour square in **PAD EDIT**.
+- **Pad picture and colour**: Each pad shows how loud its sound is over the first 640 ms, before you have played it. FORGE64 works it out quietly in the background and draws it again when you change the pad. Loud pads fill the picture, so that the shape can always be seen. Its colour follows the kind of sound (kicks, snares, hats, toms...); choose your own with the colour square in **PAD EDIT**.
 
 ---
 
@@ -128,10 +129,15 @@ The Pad Editor is a dedicated laboratory for per-pad sound design:
 
 ![FORGE64 Pad Editor](images/forge64_pad_edit.png)
 
+### Which Pad You Are Editing
+The page stays on the pad you chose, whatever you play. Turn on **FOLLOW KEYS** and it moves to each pad you play on your MIDI keyboard instead, with that pad's values on the page. Notes from a clip in your DAW count too, so turn it off while a song is playing. The choice is saved with the project.
+
 ### Lua DSP Synthesizer vs. Sample Engine
 Each pad can toggle between **Lua DSP Synthesizer** and **Sample Playback**:
 - **Lua DSP Mode**: Sound is generated mathematically in real time with continuous parameter responsiveness and unlimited velocity dynamics.
-- **Sample Mode**: Audio files are decoded with customizable start, end, loop points, reverse playback, and an ADSR amp envelope.
+- **Sample Mode**: Plays an audio file with start, end and loop points, reverse, and an ADSR envelope. Set the points by dragging the markers on the waveform or with the **START**, **END**, **LOOP START** and **LOOP END** knobs. Click the number below a knob to type a time. Changing a value never plays the sample: use **PLAY** or the pad's key.
+
+![FORGE64 Pad Editor with a sample](images/forge64_sampler.png)
 
 ### 5 Dynamic Macro Knobs (P1–P5)
 The 5 macro knobs dynamically adapt their labels, tooltips, and behavioral ranges according to the currently loaded DSP algorithm:
@@ -200,6 +206,7 @@ The sequencer combines the step-by-step groove of iconic hardware beatboxes with
 - **16 Patterns**: Quick switching between patterns `1` through `16`.
 - **4-Page Navigation**: Jumps between 16-step pages: `1-16`, `17-32`, `33-48`, and `49-64`.
 - **Clipboard Operations**: `COPY`, `PASTE`, `CLEAR`, and `RANDOM` (the selected track; Shift-click for all tracks).
+- **Patterns ready to use**: The box beside **SWING** opens the pattern browser, with groups, favourites and search like the kits. **SAVE** keeps your own. Undo brings the former pattern back.
 - **Clean Initialization**: Sequencer initializes completely clean and empty by default.
 
 ### Polyrhythms & Independent Track Lengths
@@ -436,7 +443,22 @@ Click the **AI AGENT PROMPT** button inside the Lua Editor or Pad Editor:
 
 ## 10. Preset Hierarchy & File Management
 
-FORGE64 features a three-tier XML preset architecture:
+### The Preset Browser
+Kits, banks, pad sounds and sequencer patterns all open in the same browser:
+
+![FORGE64 preset browser](images/forge64_presets.png)
+
+- **Groups** on the left: all presets, your favourites, the last used, your own, and one group per kind.
+- **Star** a preset to keep it in the favourites. They stay from one project to the next.
+- **Search** by name or group, or let **Random** choose one from the group shown.
+- Click a preset, or move with the arrow keys, to load it. Double-click or press Return to load it and close the browser.
+- The **< >** buttons beside the box step through the group you chose last.
+- Right-click one of your own presets to rename or delete it. Deleted presets go to the bin.
+- **Undo** brings back what you had before a kit, bank, sound or pattern was loaded.
+
+A factory kit starts from the original sounds of all 64 pads, so samples and scripts on them are replaced. MIDI notes, MIDI channels and outputs stay as you set them.
+
+### The Files
 
 1. **Kit Presets (`.kit`)**: Captures the entire state of the workstation:
    - All 64 pads (all parameters, Lua scripts, and sample references).

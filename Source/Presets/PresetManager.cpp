@@ -1,5 +1,6 @@
 #include "PresetManager.h"
 #include "../Engine/PadDefs.h"
+#include "ForgePresets.h"
 
 namespace f64 {
 
@@ -337,6 +338,96 @@ void PresetManager::initializePresetsOnDisk()
             }
         }
     }
+    writeBuiltIn(".bnk", targetDir);
+}
+
+bool PresetManager::renameFile(const juce::File& file, const juce::String& newName)
+{
+    const auto legal = juce::File::createLegalFileName(newName.trim());
+    const auto to = file.getSiblingFile(legal + file.getFileExtension());
+    return legal.isNotEmpty() && ! to.exists() && file.moveFileTo(to); // moveFileTo() would delete what has the name
+}
+
+bool PresetManager::isBuiltIn(const juce::String& fileName)
+{
+    for (int i = 0; i < ForgePresets::namedResourceListSize; ++i)
+        if (fileName == ForgePresets::originalFilenames[i])
+            return true;
+    return false;
+}
+
+void PresetManager::writeBuiltIn(const juce::String& extension, const juce::File& folder)
+{
+    for (int i = 0; i < ForgePresets::namedResourceListSize; ++i)
+    {
+        const auto file = folder.getChildFile(ForgePresets::originalFilenames[i]);
+        if (! file.hasFileExtension(extension) || file.existsAsFile())
+            continue;
+        int size = 0;
+        if (const auto* data = ForgePresets::getNamedResource(ForgePresets::namedResourceList[i], size))
+            file.replaceWithData(data, (size_t) size);
+    }
+}
+
+juce::File PresetManager::getKitsDirectory()
+{
+    auto dir = getBanksDirectory().getSiblingFile("Kits");
+    if (! dir.exists())
+        dir.createDirectory();
+    return dir;
+}
+
+// The user's own: what lies in the folder itself, then its sub-folders as categories
+static void addOwn(std::vector<PresetManager::Listed>& list, const juce::File& folder, const juce::String& extension,
+                   const juce::String& unsorted, const juce::String& about)
+{
+    auto files = folder.findChildFiles(juce::File::findFiles, true, "*" + extension);
+    std::sort(files.begin(), files.end(), [](const juce::File& a, const juce::File& b) { return a.getFullPathName().compareNatural(b.getFullPathName()) < 0; });
+    for (const bool sorted : { false, true })
+        for (const auto& f : files)
+        {
+            const auto parent = f.getParentDirectory();
+            if ((parent != folder) != sorted || (! sorted && PresetManager::isBuiltIn(f.getFileName())))
+                continue;
+            list.push_back({ f.getFileNameWithoutExtension(), sorted ? parent.getFileName() : unsorted, about, f, -1, true });
+        }
+}
+
+std::vector<PresetManager::Listed> PresetManager::listKits()
+{
+    std::vector<Listed> list {
+        { "Clean Electronic",         "Electronic",   "The sound that FORGE64 starts with: all 64 pads, dry and punchy", {}, 0 },
+        { "Modular Drum Machine 90s", "Electronic",   "Driven kicks and noisy percussion, as from a wall of modules", {}, 4 },
+        { "Jazz Club",                "Acoustic",     "Soft drums with a room around them", {}, 1 },
+        { "Garage Punk 77",           "Acoustic",     "Loud, short and distorted", {}, 2 },
+        { "Experimental Lab 60s",     "Experimental", "Tape, tones and bells", {}, 3 },
+        { "Ambient Space Dub",        "Experimental", "Long tails into delay and reverb", {}, 5 } };
+    addOwn(list, getKitsDirectory(), ".kit", "My kits", "Your own kit: all 64 pads, their sequences and effects");
+    return list;
+}
+
+std::vector<PresetManager::Listed> PresetManager::listBanks()
+{
+    struct Known { const char *file, *name, *category, *about; };
+    static const Known known[] = {
+        { "01_AceTone_Rhythm_Ace",   "AceTone Rhythm Ace", "Rhythm boxes", "1960s organ companion: soft kick, clicks and hiss" },
+        { "02_Korg_MiniPops",        "Korg Mini Pops",     "Rhythm boxes", "Thin, ringing and charming: guiro, claves, cowbell" },
+        { "03_Korg_KR55",            "Korg KR-55",         "Rhythm boxes", "Late 1970s box with a firmer kick and snare" },
+        { "04_Roland_CR78",          "Roland CR-78",       "Rhythm boxes", "Warm backbeat, tambourine and metallic beat" },
+        { "05_Roland_TR808",         "Roland TR-808",      "Drum machines",        "Deep kick, snappy snare, clap and cowbell" },
+        { "06_Roland_TR909",         "Roland TR-909",      "Drum machines",        "Hard kick and snare, bright hats and ride" },
+        { "07_Roland_TR606",         "Roland TR-606",      "Drum machines",        "Small, sharp and nervous" },
+        { "08_Simmons_SDSV",         "Simmons SDS-V",      "Drum machines",        "Falling toms and the hexagon snare" },
+        { "09_Industrial_Glitch",    "Industrial Glitch",  "Experimental",         "Broken machines, noise bursts and metal" },
+        { "10_Buchla_Modular",       "Buchla Modular",     "Experimental",         "Bongos, plucks and bells from a modular" },
+        { "Forge64_Acoustic_Drums",  "Acoustic Drums",     "Acoustic",             "Modelled kick, snares, toms and cymbals" } };
+    std::vector<Listed> list;
+    const auto folder = getBanksDirectory();
+    for (const auto& k : known)
+        if (const auto f = folder.getChildFile(juce::String(k.file) + ".bnk"); f.existsAsFile())
+            list.push_back({ k.name, k.category, k.about, f, -1, false });
+    addOwn(list, folder, ".bnk", "My banks", "Your own bank of 16 pads");
+    return list;
 }
 
 } // namespace f64

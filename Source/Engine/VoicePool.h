@@ -36,6 +36,8 @@ public:
     void prepare(double sr, int maxBlock);
     void setDeps(PadGrid* g, ModMatrix* m) { grid = g; mod = m; }
     void setHitClock(int64_t c) { clock = c; }
+    // Plays without anybody noticing: no hit is shown, and the next real one still gets the layer whose turn it is
+    void setSilent(bool s) { silent = s; }
 
     // Renders all voices of one pad for a full block, honouring sample-accurate
     // event positions (triggers/note-offs happen between sub-segments).
@@ -79,6 +81,7 @@ private:
     uint64_t activeMask = 0;
     uint64_t tickCounter = 1;
     int64_t clock = 0;
+    bool silent = false;
     PadGrid* grid = nullptr;
     ModMatrix* mod = nullptr;
     const Expression* expression = nullptr;

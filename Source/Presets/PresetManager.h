@@ -1,6 +1,7 @@
 #pragma once
 #include <JuceHeader.h>
 #include <functional>
+#include <vector>
 
 namespace f64 {
 
@@ -37,6 +38,23 @@ public:
     static juce::StringArray getAvailableBankNames();
     static juce::File getBankFileByName(const juce::String& name);
     static void initializePresetsOnDisk();
+
+    // What the preset browser offers
+    struct Listed
+    {
+        juce::String name, category, about;
+        juce::File file;
+        int factory = -1; // the number of a factory kit, which has no file
+        bool own = false;
+        juce::String key() const { return category + "/" + name; }
+    };
+    static std::vector<Listed> listKits();
+    static std::vector<Listed> listBanks();
+    static juce::File getKitsDirectory(); // own kits; a folder in it is a category
+    static bool renameFile(const juce::File& file, const juce::String& newName); // keeps its extension; never replaces another file
+    // The factory files inside the plugin (extension ".bnk" or ".f64seq")
+    static bool isBuiltIn(const juce::String& fileName);
+    static void writeBuiltIn(const juce::String& extension, const juce::File& folder);
 
 private:
     bool saveParamSubset(const juce::File& f, const char* tag, int firstPad, int padCount, int bankOrPad);

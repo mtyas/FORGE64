@@ -261,8 +261,10 @@ std::vector<SampleManager::Ptr> PadGrid::loadLayers(int pad)
 
 bool PadGrid::canLoad(const juce::File& f)
 {
-    return f.hasFileExtension("wav;aif;aiff;flac;ogg;mp3");
+    return f.hasFileExtension("wav;wave;bwf;aif;aiff;flac;ogg;mp3");
 }
+
+juce::String PadGrid::sampleWildcard() { return "*.wav;*.wave;*.bwf;*.aif;*.aiff;*.flac;*.mp3;*.ogg"; }
 
 void PadGrid::setPadParam(int pad, const char* base, float value)
 {
@@ -320,6 +322,18 @@ void PadGrid::clearLayers(int pad)
     std::vector<SampleManager::Ptr> none;
     const juce::ScopedLock sl(rt[(size_t) pad].lock);
     rt[(size_t) pad].layers.swap(none);
+}
+
+void PadGrid::setSamplePoint(int pad, const juce::Identifier& which, double position)
+{
+    if (pad < 0 || pad >= kNumPads)
+        return;
+    auto st = tree.getChild(pad);
+    const bool isStart = which.toString().endsWith("Start"), isLoop = which.toString().startsWith("loop");
+    const double other = (double) st.getProperty(isLoop ? (isStart ? "loopEnd" : "loopStart") : (isStart ? "sampleEnd" : "sampleStart"), isStart ? 1.0 : 0.0);
+    constexpr double gap = 0.0005;
+    st.setProperty(which, isStart ? juce::jlimit(0.0, juce::jmax(0.0, other - gap), position)
+                                  : juce::jlimit(juce::jmin(1.0, other + gap), 1.0, position), undo());
 }
 
 int PadGrid::getNumLayers(int pad) const

@@ -463,12 +463,13 @@ static int testBankPresetsAndLocks()
 #include "kit_regressions.h"
 #include "bend_regressions.h"
 #include "script_regressions.h"
+#include "window_regressions.h"
 
 int main(int argc, char* argv[])
 {
     juce::ScopedJuceInitialiser_GUI guiInit;
     if (argc > 1 && juce::String(argv[1]) == "--dsp-midi-regression")
-        return testDspAndMidiFixes() + testSequencerAndPerformanceFeatures() + testConditionsAndCapture() + testSamplerSourceSelection() + testSampleLayersAndSlices() + testKitImport() + testChromaticBend() + testScriptLibrary();
+        return testDspAndMidiFixes() + testSequencerAndPerformanceFeatures() + testConditionsAndCapture() + testSamplerSourceSelection() + testSampleLayersAndSlices() + testKitImport() + testChromaticBend() + testScriptLibrary() + testWindowFeatures();
     if (argc > 1 && juce::String(argv[1]) == "--bank-lock-regression")
         return testBankPresetsAndLocks();
 

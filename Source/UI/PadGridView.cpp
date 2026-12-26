@@ -107,22 +107,20 @@ public:
         if (const int layers = proc.grid().getNumLayers(pad); layers > 1) facts << "   " << layers << " layers";
         g.drawFittedText(facts, top.withTrimmedRight(46.f).toNearestInt(), juce::Justification::centredLeft, 1, 0.8f);
 
-        // The outline of the last hit. Before the first one: the pad's decay.
+        // How a hit looks: the last one or, if the sound has changed since, the next
         area.reduce(0.f, 3.f);
         constexpr int bins = PadRuntime::kShapeBins;
-        const bool known = rt.shapeKnown.load();
-        const auto* decay = proc.getAPVTS().getRawParameterValue(padParamId(pad, "dec"));
-        const float seconds = decay != nullptr ? juce::jmax(0.02f, decay->load()) : 0.3f;
+        PadPreview::Shape shape {};
+        const bool known = proc.previews().get(pad, shape);
+        const auto heights = PadPreview::heights(shape);
         const float step = area.getWidth() / (float) bins;
         juce::Path outline;
         for (int i = 0; i < bins; ++i)
         {
-            const float v = known ? std::sqrt(juce::jlimit(0.f, 1.f, rt.shape[(size_t) i].load(std::memory_order_relaxed)))
-                                  : 0.7f * std::exp(-(float) i * 0.01f * 2.2f / seconds);
-            const float h = juce::jmax(1.f, v * area.getHeight());
+            const float h = juce::jmax(1.f, heights[(size_t) i] * area.getHeight());
             outline.addRectangle(area.getX() + (float) i * step, area.getCentreY() - h * 0.5f, step * 0.62f, h);
         }
-        g.setColour(colour.brighter(0.5f * hit).withMultipliedAlpha(known ? 0.9f : 0.38f));
+        g.setColour(colour.brighter(0.5f * hit).withMultipliedAlpha(known ? 0.9f : 0.3f));
         g.fillPath(outline);
 
         bottom.removeFromRight(42.f);
@@ -147,7 +145,8 @@ public:
         {
             const float posFactor = 1.0f - ((float) e.y / (float) juce::jmax(1, getHeight()));
             const float velVal = juce::jlimit(0.35f, 1.0f, 0.45f + posFactor * 0.55f);
-            owner.proc().triggerAudition(pad, velVal, true);
+            owner.proc().holdAudition(pad, velVal, true);
+            held = true;
             owner.setSelected(pad);
             owner.host.padSelected(pad);
         }
@@ -162,6 +161,7 @@ public:
         if (! dragged && e.getDistanceFromDragStart() > 6)
         {
             dragged = true;
+            letGo();
             if (auto* c = juce::DragAndDropContainer::findParentDragContainerFor(this))
             {
                 const juce::String dragId = e.mods.isAltDown() ? ("f64padcopy:" + juce::String(pad))
@@ -174,6 +174,13 @@ public:
     void mouseUp(const juce::MouseEvent&) override
     {
         dragged = false;
+        letGo();
+    }
+
+    void letGo()
+    {
+        if (held) owner.proc().releaseAudition(pad);
+        held = false;
     }
 
     bool isInterestedInDragSource(const SourceDetails& details) override
@@ -220,7 +227,13 @@ public:
             return;
         }
         if (owner.proc().grid().loadSamples(pad, list))
+        {
+            owner.host.padSelected(pad);
             owner.proc().triggerAudition(pad);
+        }
+        else
+            juce::AlertWindow::showMessageBoxAsync(juce::MessageBoxIconType::WarningIcon, "FORGE64 by mtyas",
+                                                   "\"" + list[0].getFileName() + "\" could not be read as audio.", "OK", this);
         owner.refreshPads();
     }
 
@@ -236,6 +249,11 @@ public:
                 flash = 1.0;
                 vel = rt.lastVel.load();
             }
+        }
+        if (const int now = owner.proc().previews().follow(pad); now != picture)
+        {
+            picture = now;
+            repaint();
         }
         if (flash > 0.01)
         {
@@ -384,7 +402,8 @@ private:
     PadGridView& owner;
     int pad = 0;
     bool selected = false;
-    bool dragged = false;
+    bool dragged = false, held = false;
+    int picture = -1;
     double flash = 0.0;
     float vel = 0.f;
     int64_t lastStamp = 0;
@@ -453,7 +472,7 @@ void PadGridView::chooseSampleFor(int pad, bool addLayers)
 {
     chooser = std::make_unique<juce::FileChooser>(
         "Load sample for PAD " + juce::String(pad + 1), juce::File(),
-        "*.wav;*.aif;*.aiff;*.flac;*.ogg;*.mp3", this);
+        PadGrid::sampleWildcard(), this);
 
     juce::Component::SafePointer<PadGridView> safe(this);
     chooser->launchAsync(juce::FileBrowserComponent::openMode
