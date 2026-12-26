@@ -60,10 +60,16 @@ juce_add_plugin(Forge64
 
 juce_generate_juce_header(Forge64)
 
+# The factory banks and sequences are inside the plugin, so that they are there wherever it is installed
+file(GLOB F64_PRESET_FILES CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/banks presets/*.bnk" "${CMAKE_CURRENT_SOURCE_DIR}/sequencer presets/*.f64seq")
+juce_add_binary_data(ForgePresets NAMESPACE ForgePresets HEADER_NAME ForgePresets.h SOURCES ${F64_PRESET_FILES})
+set_target_properties(ForgePresets PROPERTIES POSITION_INDEPENDENT_CODE ON)
+
 target_sources(Forge64 PRIVATE
   Source/PluginProcessor.cpp
   Source/PluginEditor.cpp
   Source/Engine/PadGrid.cpp
+  Source/Engine/PadPreview.cpp
   Source/Engine/VoicePool.cpp
   Source/Engine/PadChain.cpp
   Source/Engine/AuxBusManager.cpp
@@ -87,6 +93,7 @@ target_sources(Forge64 PRIVATE
   Source/Presets/SequencePresetManager.cpp
   Source/UI/LuaScriptEditorWindow.cpp
   Source/UI/SequencerDrawer.cpp
+  Source/UI/PresetBar.cpp
   Source/UI/PerformancePage.cpp)
 
 target_compile_definitions(Forge64 PRIVATE
@@ -95,6 +102,7 @@ target_compile_definitions(Forge64 PRIVATE
   JUCE_IGNORE_VST3_MISMATCHED_PARAMETER_ID_WARNING=1)
 
 target_link_libraries(Forge64 PRIVATE
+  ForgePresets
   juce::juce_audio_utils
   juce::juce_data_structures
   juce::juce_dsp

@@ -89,7 +89,7 @@ public:
     // Tier 2: Sound Presets (specific to a moduleId)
     static std::vector<SoundPreset> getSoundPresetsForModule(const juce::String& moduleId);
     static bool saveSoundPreset(const SoundPreset& preset);
-    static bool deleteSoundPreset(const juce::String& moduleId, const juce::String& presetName);
+    static bool deleteSoundPreset(const juce::String& moduleId, const juce::String& presetName, bool toTrash = false);
 
     // Unified Category Sounds lookup
     struct CategorySoundEntry
@@ -97,8 +97,15 @@ public:
         juce::String displayName;
         juce::String moduleId;
         SoundPreset preset;
+        juce::String category; // in getAllSounds()
     };
     static std::vector<CategorySoundEntry> getSoundsForCategory(const juce::String& cat);
+
+    // Every sound of every category. Kept until one is saved, renamed or deleted here (message thread)
+    static const std::vector<CategorySoundEntry>& getAllSounds();
+    static void forgetSounds(); // reads the files again next time
+    static bool renameSoundPreset(const juce::String& moduleId, const juce::String& oldName, const juce::String& newName);
+    static juce::String userModuleId(const juce::String& presetName);
 
     // File directories
     static juce::File getModulesDir();

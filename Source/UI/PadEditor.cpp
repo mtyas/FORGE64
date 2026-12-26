@@ -125,12 +125,20 @@ PadEditor::PadEditor(Forge64Processor& p, ModRingKnob::Services& s, int globalPa
     playBtn = new juce::TextButton("PLAY");
     playBtn->setTooltip("Audition this pad");
     ui::styleButton(*playBtn);
-    playBtn->onClick = [this] { proc.triggerAudition(pad, 0.9f); };
+    // Held as a key is: a sample that loops stops when the button is let go
+    playBtn->onStateChange = [this, down = false]() mutable
+    {
+        if (playBtn->isDown() == down)
+            return;
+        down = ! down;
+        if (down) proc.holdAudition(pad, 0.9f);
+        else      proc.releaseAudition(pad);
+    };
     content->addAndMakeVisible(playBtn);
 
     previewToggleBtn = new juce::TextButton(auditionOnTouchEnabled ? "PREVIEW: ON" : "PREVIEW: OFF");
     ui::styleButton(*previewToggleBtn);
-    previewToggleBtn->setTooltip("Play the pad whenever you turn one of its knobs");
+    previewToggleBtn->setTooltip("Play the pad whenever you turn one of its knobs or choose another sound. Samples are never played by their knobs.");
     previewToggleBtn->setToggleState(auditionOnTouchEnabled, juce::dontSendNotification);
     previewToggleBtn->onClick = [this]
     {
@@ -139,6 +147,14 @@ PadEditor::PadEditor(Forge64Processor& p, ModRingKnob::Services& s, int globalPa
         previewToggleBtn->setButtonText(auditionOnTouchEnabled ? "PREVIEW: ON" : "PREVIEW: OFF");
         };
     content->addAndMakeVisible(previewToggleBtn);
+
+    followBtn = new juce::TextButton("FOLLOW KEYS");
+    ui::styleButton(*followBtn);
+    followBtn->setClickingTogglesState(true);
+    followBtn->setTooltip("On: this page shows the pad that you play on your MIDI keyboard or pads (also a MIDI clip of the host, but not the built-in sequencer). Off: it stays on the pad that you chose.");
+    followBtn->setToggleState(proc.editorFollowsMidi.load(), juce::dontSendNotification);
+    followBtn->onClick = [this] { proc.editorFollowsMidi = followBtn->getToggleState(); };
+    content->addAndMakeVisible(followBtn);
 
     nameEdit = new juce::Label();
     nameEdit->setText(st.getProperty("name", "").toString(), juce::dontSendNotification);
@@ -201,29 +217,45 @@ PadEditor::PadEditor(Forge64Processor& p, ModRingKnob::Services& s, int globalPa
     content->addAndMakeVisible(srcCombo);
 
     // ---- Unified Category Presets Controls ------------------------------
-    categoryCombo = new juce::ComboBox();
-    ui::styleCombo(*categoryCombo);
-    categoryCombo->setTooltip("Sound Category");
-    const auto categories = ModulePresetManager::getModuleCategories();
-    for (int i = 0; i < categories.size(); ++i)
-        categoryCombo->addItem(categories[i], i + 1);
-    categoryCombo->setSelectedId(1, juce::dontSendNotification);
-    categoryCombo->onChange = [this]
-    {
-        populateCategorySounds(categoryCombo->getText());
-    };
-    content->addAndMakeVisible(categoryCombo);
-
-    soundPresetCombo = new juce::ComboBox();
+    soundPresetCombo = new PresetBox("FORGE64 sounds");
     ui::styleCombo(*soundPresetCombo);
     soundPresetCombo->setTooltip("Sound Preset / Algorithm");
-    soundPresetCombo->onChange = [this]
+    soundPresetCombo->onChange = [this] { loadSound(soundPresetCombo->getSelectedId()); };
+    soundPresetCombo->isOwn = [this](int id) { const auto* s = soundFor(id); return id > 1 && s != nullptr && s->preset.isUserPreset; };
+    soundPresetCombo->describe = [this](int id)
     {
-        const int idx = soundPresetCombo->getSelectedId() - 1;
-        if (idx >= 0 && idx < (int) currentCategorySounds.size())
-            loadCategorySound(idx);
+        const auto* s = soundFor(id);
+        if (s == nullptr) return juce::String();
+        if (id == 1) return juce::String("What this pad held when you opened it");
+        juce::StringArray knobs { s->preset.p1Label, s->preset.p2Label, s->preset.p3Label, s->preset.p4Label, s->preset.p5Label };
+        knobs.removeEmptyStrings();
+        return "Knobs: " + knobs.joinIntoString(", ");
+    };
+    soundPresetCombo->remove = [this](int id)
+    {
+        if (const auto* s = soundFor(id); s != nullptr && soundPresetCombo->isOwn(id))
+            ModulePresetManager::deleteSoundPreset(juce::String(s->moduleId), juce::String(s->preset.name), true);
+        refreshSounds();
+    };
+    soundPresetCombo->rename = [this](int id, const juce::String& name)
+    {
+        bool taken = false;
+        for (const auto& s : ModulePresetManager::getAllSounds())
+            taken = taken || (s.preset.isUserPreset && s.preset.name.equalsIgnoreCase(name));
+        if (const auto* s = soundFor(id); s != nullptr && soundPresetCombo->isOwn(id) && ! taken)
+            ModulePresetManager::renameSoundPreset(juce::String(s->moduleId), juce::String(s->preset.name), name);
+        refreshSounds();
     };
     content->addAndMakeVisible(soundPresetCombo);
+    for (auto** b : { &previousSoundBtn, &nextSoundBtn })
+    {
+        const int by = b == &nextSoundBtn ? 1 : -1;
+        *b = new juce::TextButton(by > 0 ? ">" : "<");
+        ui::styleButton(**b);
+        (*b)->setTooltip(by > 0 ? "Next sound" : "Previous sound");
+        (*b)->onClick = [this, by] { soundPresetCombo->step(by); };
+        content->addAndMakeVisible(*b);
+    }
 
     savePresetBtn = new juce::TextButton("SAVE PRESET");
     ui::styleButton(*savePresetBtn);
@@ -283,9 +315,17 @@ PadEditor::PadEditor(Forge64Processor& p, ModRingKnob::Services& s, int globalPa
     smplKnobsRow1 = { satkKnob, sdecKnob, ssusKnob, srelKnob };
     smplKnobsRow2 = { tuneKnob, lvlKnob, panKnob, drvKnob };
 
+    // What part of the sample plays
+    startKnob     = makePointKnob("sampleStart", "START",      "Where in the sample a hit starts. The same as the S marker.", 0.0);
+    endKnob       = makePointKnob("sampleEnd",   "END",        "Where in the sample it ends. The same as the E marker.", 1.0);
+    loopStartKnob = makePointKnob("loopStart",   "LOOP START", "Where the loop starts again, while LOOP is on. The same as the LS marker.", 0.0);
+    loopEndKnob   = makePointKnob("loopEnd",     "LOOP END",   "Where the loop jumps back, while LOOP is on. The same as the LE marker.", 1.0);
+    pointKnobs = { startKnob, endKnob, loopStartKnob, loopEndKnob };
+
     waveformDisplay = new WaveformDisplay(proc.grid(), pad);
+    waveformDisplay->onPointsMoved = [this] { showSamplePoints(); };
     content->addAndMakeVisible(waveformDisplay);
-    shapeView = new PadShapeView(proc.grid(), pad, [this] { return colourBtn->findColour(juce::TextButton::buttonColourId); });
+    shapeView = new PadShapeView(proc.previews(), pad, [this] { return colourBtn->findColour(juce::TextButton::buttonColourId); });
     shapeView->onPlay = [this](float velocity) { proc.triggerAudition(pad, velocity); };
     content->addAndMakeVisible(shapeView);
 
@@ -413,6 +453,7 @@ PadEditor::PadEditor(Forge64Processor& p, ModRingKnob::Services& s, int globalPa
         initialSrc = (int) p->load();
     updateModuleControls(initialSrc);
     updateSampleLabel();
+    showSamplePoints();
 
     startTimerHz(10);
 }
@@ -442,6 +483,17 @@ void PadEditor::setAPVTSParam(const char* base, float v)
 void PadEditor::timerCallback()
 {
     updateFaint();
+    if (sampleSource())
+    {
+        if (! waveformDisplay->shows(proc.grid().runtime(pad).sample)) // dropped onto the pad, or loaded with a kit
+        {
+            waveformDisplay->refresh();
+            updateSampleLabel();
+        }
+        showSamplePoints();
+    }
+    if (followBtn->getToggleState() != proc.editorFollowsMidi.load())
+        followBtn->setToggleState(proc.editorFollowsMidi.load(), juce::dontSendNotification);
     const auto err = proc.lua().errorFor(pad);
     if (scriptStatusBadge != nullptr)
     {
@@ -750,7 +802,7 @@ void PadEditor::saveCurrentParamsAsPLock(bool shouldAudition)
     seq.bumpPatternVersion();
     hadLocksOnEntry = sd.hasLocks;
 
-    if (shouldAudition && auditionOnTouchEnabled)
+    if (shouldAudition && auditionOnTouchEnabled && ! sampleSource())
         proc.triggerStepAudition(pad, sd.velocity > 0.05f ? sd.velocity : 0.85f, sd);
 
     if (pLockSaveBtn != nullptr)
@@ -820,7 +872,7 @@ void PadEditor::clearPLocksForStep()
 
     isSyncingPLockUI = false;
 
-    if (auditionOnTouchEnabled)
+    if (auditionOnTouchEnabled && ! sampleSource())
         proc.triggerStepAudition(pad, sd.velocity > 0.05f ? sd.velocity : 0.85f, sd);
 
     if (pLockSaveBtn != nullptr)
@@ -839,7 +891,7 @@ void PadEditor::triggerAuditionForCurrentStep()
 
 void PadEditor::auditionOnControlTouch()
 {
-    if (! auditionOnTouchEnabled)
+    if (! auditionOnTouchEnabled || sampleSource())
         return;
 
     if (inPLockMode && pLockTrack >= 0 && pLockStep >= 0)
@@ -901,75 +953,31 @@ void PadEditor::syncModuleSelectionQuiet()
         mod.p1Label = mod.p2Label = mod.p3Label = mod.p4Label = mod.p5Label = {};
     }
 
-    // Sync Category combo
-    if (categoryCombo != nullptr)
-    {
-        bool found = false;
-        for (int i = 0; i < categoryCombo->getNumItems(); ++i)
-        {
-            if (categoryCombo->getItemText(i) == mod.category)
-            {
-                categoryCombo->setSelectedId(i + 1, juce::dontSendNotification);
-                found = true;
-                break;
-            }
-        }
-        if (! found)
-        {
-            const int id = categoryCombo->getNumItems() + 1;
-            categoryCombo->addItem(mod.category, id);
-            categoryCombo->setSelectedId(id, juce::dontSendNotification);
-        }
-    }
-
-    // Populate category sounds without loading or overwriting APVTS
-    currentCategorySounds = ModulePresetManager::getSoundsForCategory(mod.category);
-    if (embeddedScript.isNotEmpty())
-    {
-        // Keep a portable preset in the pad state itself: no installed module is
-        // required to display or reselect a bank's personal DSP algorithm.
-        ModulePresetManager::CategorySoundEntry entry;
-        entry.moduleId = padModId;
-        entry.displayName = st.getProperty("name", "Custom Lua").toString();
-        auto& preset = entry.preset;
-        preset.name = entry.displayName;
-        preset.moduleId = padModId;
-        preset.category = mod.category;
-        preset.scriptCode = embeddedScript;
-        auto param = [this](const char* id, float fallback)
-        {
-            auto* value = proc.getAPVTS().getRawParameterValue(padParamId(pad, id));
-            return value != nullptr ? value->load() : fallback;
-        };
-        preset.tune = param("tune", 0.f);
-        preset.decay = param("dec", 0.5f);
-        preset.drive = param("drv", 0.f);
-        preset.p1 = param("fx1", 0.5f); preset.p2 = param("fx2", 0.5f);
-        preset.p3 = param("fx3", 0.5f); preset.p4 = param("fx4", 0.5f); preset.p5 = param("fx5", 0.5f);
-        preset.vcfType = (int) param("vcft", 0.f);
-        preset.vcfCut = param("vcfc", 20000.f);
-        preset.vcfRes = param("vcfr", 0.707f);
-        preset.vcfDrive = param("vcfd", 0.f);
-        preset.p1Label = st.getProperty("p1Label").toString();
-        preset.p2Label = st.getProperty("p2Label").toString();
-        preset.p3Label = st.getProperty("p3Label").toString();
-        preset.p4Label = st.getProperty("p4Label").toString();
-        preset.p5Label = st.getProperty("p5Label").toString();
-        currentCategorySounds.push_back(std::move(entry));
-    }
-    if (soundPresetCombo != nullptr)
-    {
-        soundPresetCombo->clear(juce::dontSendNotification);
-        int selectedIdx = 1;
-        for (int i = 0; i < (int) currentCategorySounds.size(); ++i)
-        {
-            soundPresetCombo->addItem(currentCategorySounds[(size_t) i].displayName, i + 1);
-            if (currentCategorySounds[(size_t) i].moduleId == mod.id)
-                selectedIdx = i + 1;
-        }
-        if (embeddedScript.isNotEmpty()) selectedIdx = (int) currentCategorySounds.size();
-        soundPresetCombo->setSelectedId(selectedIdx, juce::dontSendNotification);
-    }
+    // What the pad holds, kept so that one can come back to it: a bank's own script needs no installed module
+    padSound.moduleId = padModId;
+    padSound.displayName = st.getProperty("name").toString();
+    if (padSound.displayName.isEmpty()) padSound.displayName = "This pad's sound";
+    auto& preset = padSound.preset;
+    preset.name = padSound.displayName;
+    preset.moduleId = padModId;
+    preset.category = mod.category;
+    preset.scriptCode = embeddedScript.isNotEmpty() ? embeddedScript : mod.scriptCode;
+    preset.tune = getAPVTSParam("tune");
+    preset.decay = getAPVTSParam("dec");
+    preset.drive = getAPVTSParam("drv");
+    preset.p1 = getAPVTSParam("fx1"); preset.p2 = getAPVTSParam("fx2");
+    preset.p3 = getAPVTSParam("fx3"); preset.p4 = getAPVTSParam("fx4"); preset.p5 = getAPVTSParam("fx5");
+    preset.vcfType = (int) getAPVTSParam("vcft");
+    preset.vcfCut = getAPVTSParam("vcfc");
+    preset.vcfRes = getAPVTSParam("vcfr");
+    preset.vcfDrive = getAPVTSParam("vcfd");
+    preset.p1Label = st.getProperty("p1Label").toString();
+    preset.p2Label = st.getProperty("p2Label").toString();
+    preset.p3Label = st.getProperty("p3Label").toString();
+    preset.p4Label = st.getProperty("p4Label").toString();
+    preset.p5Label = st.getProperty("p5Label").toString();
+    hasPadSound = false; // refreshSounds() looks whether it is one of the list
+    refreshSounds();
 
     // Update variable knob labels to match module / custom script without overwriting parameter values!
     auto padSt = proc.grid().padState(pad);
@@ -998,31 +1006,90 @@ void PadEditor::syncModuleSelectionQuiet()
         srcCombo->setSelectedId((curSrc == SRC_SAMPLE) ? 1 : 2, juce::dontSendNotification);
 }
 
-void PadEditor::populateCategorySounds(const juce::String& category)
+const ModulePresetManager::CategorySoundEntry* PadEditor::soundFor(int id) const
 {
-    currentCategorySounds = ModulePresetManager::getSoundsForCategory(category);
-    if (soundPresetCombo != nullptr)
-    {
-        soundPresetCombo->clear(juce::dontSendNotification);
-        for (int i = 0; i < (int) currentCategorySounds.size(); ++i)
-            soundPresetCombo->addItem(currentCategorySounds[(size_t) i].displayName, i + 1);
-        if (! currentCategorySounds.empty())
-        {
-            soundPresetCombo->setSelectedId(1, juce::dontSendNotification);
-            loadCategorySound(0);
-        }
-    }
+    if (id == 1)
+        return hasPadSound ? &padSound : nullptr;
+    const auto& all = ModulePresetManager::getAllSounds();
+    return juce::isPositiveAndBelow(id - 10, (int) all.size()) ? &all[(size_t) id - 10] : nullptr;
 }
 
-void PadEditor::loadCategorySound(int soundIndex)
+// Fills the list and selects the sound that the pad has now, or the pad's own if none of the list has its script and values
+void PadEditor::refreshSounds()
 {
-    if (soundIndex < 0 || soundIndex >= (int) currentCategorySounds.size())
+    const auto st = proc.grid().padState(pad);
+    const auto script = st.getProperty("script").toString();
+    const auto same = [this](const char* id, float value, float tolerance) { return std::abs(getAPVTSParam(id) - value) <= tolerance; };
+    const auto& all = ModulePresetManager::getAllSounds();
+    int selected = 0;
+    soundPresetCombo->clear(juce::dontSendNotification);
+    for (int i = 0; i < (int) all.size() && selected == 0; ++i)
+        if (const auto& p = all[(size_t) i].preset; all[(size_t) i].moduleId == currentModuleId && (script.isEmpty() || script == p.scriptCode)
+            && same("tune", p.tune, 0.011f) && same("dec", p.decay, 0.006f) && same("drv", p.drive, 0.006f)
+            && same("fx1", p.p1, 0.006f) && same("fx2", p.p2, 0.006f) && same("fx3", p.p3, 0.006f) && same("fx4", p.p4, 0.006f) && same("fx5", p.p5, 0.006f)
+            && same("vcft", (float) p.vcfType, 0.1f) && same("vcfc", p.vcfCut, p.vcfCut * 0.01f))
+            selected = i + 10;
+    hasPadSound = hasPadSound || selected == 0;
+    if (hasPadSound)
+    {
+        soundPresetCombo->addSectionHeading("On this pad");
+        soundPresetCombo->addItem(padSound.displayName, 1);
+    }
+    juce::String category;
+    for (int i = 0; i < (int) all.size(); ++i)
+    {
+        const auto& s = all[(size_t) i];
+        if (s.category != category)
+            soundPresetCombo->addSectionHeading(category = s.category);
+        soundPresetCombo->addItem(s.displayName, i + 10);
+    }
+    soundPresetCombo->setSelectedId(selected == 0 ? 1 : selected, juce::dontSendNotification);
+}
+
+void PadEditor::refreshSound()
+{
+    syncModuleSelectionQuiet();
+    nameEdit->setText(proc.grid().padState(pad).getProperty("name", "").toString(), juce::dontSendNotification);
+    colourBtn->setColour(juce::TextButton::buttonColourId, padDisplayColour((int) proc.grid().padState(pad).getProperty("colour", kAutoPadColours[0]), nameEdit->getText()));
+    updateModuleControls((int) getAPVTSParam("src"));
+    if (scriptWindow != nullptr)
+        scriptWindow->setPad(pad);
+}
+
+// A pad that still has the name of its former sound takes the name of the new one; a name that somebody chose stays
+void PadEditor::nameAfterSound(const juce::String& name)
+{
+    auto st = proc.grid().padState(pad);
+    const auto now = st.getProperty("name").toString();
+    static const auto defaults = PadGrid::makeDefaultTree();
+    if (now.isNotEmpty() && now != defaults.getChild(pad).getProperty("name").toString() && now != st.getProperty("nameOfSound").toString())
         return;
+    st.setProperty("nameOfSound", name, proc.grid().undo());
+    st.setProperty("name", name, proc.grid().undo());
+    nameEdit->setText(name, juce::dontSendNotification);
+    colourBtn->setColour(juce::TextButton::buttonColourId, padDisplayColour((int) st.getProperty("colour", kAutoPadColours[0]), name));
+}
+
+bool PadEditor::isBusy() const
+{
+    const auto* focus = juce::Component::getCurrentlyFocusedComponent();
+    return inPLockMode || (scriptWindow != nullptr && scriptWindow->isVisible()) || soundPresetCombo->isBrowserOpen()
+        || (focus != nullptr && dynamic_cast<const juce::TextEditor*>(focus) != nullptr && isParentOf(focus));
+}
+
+void PadEditor::loadSound(int id)
+{
+    const auto* chosen = soundFor(id);
+    if (chosen == nullptr)
+        return;
+    const auto entry = *chosen;
 
     if (inPLockMode)
         exitPLockMode();
+    auto* undo = proc.grid().undo();
+    proc.getAPVTS().copyState(); // what was turned before is a step of its own
+    if (undo != nullptr) undo->beginNewTransaction("Load sound");
 
-    const auto& entry = currentCategorySounds[(size_t) soundIndex];
     currentModuleId = entry.moduleId;
     auto mod = ModulePresetManager::getModuleById(entry.moduleId);
     if (mod.id != entry.moduleId)
@@ -1056,19 +1123,19 @@ void PadEditor::loadCategorySound(int soundIndex)
 
     // Save moduleId and labels to pad state
     auto padSt = proc.grid().padState(pad);
-    padSt.setProperty("moduleId", entry.moduleId, nullptr);
-    padSt.setProperty("category", entry.preset.category.isNotEmpty() ? entry.preset.category : mod.category, nullptr);
-    padSt.setProperty("p1Label", l1, nullptr);
-    padSt.setProperty("p2Label", l2, nullptr);
-    padSt.setProperty("p3Label", l3, nullptr);
-    padSt.setProperty("p4Label", l4, nullptr);
-    padSt.setProperty("p5Label", l5, nullptr);
+    padSt.setProperty("moduleId", entry.moduleId, undo);
+    padSt.setProperty("category", entry.preset.category.isNotEmpty() ? entry.preset.category : mod.category, undo);
+    padSt.setProperty("p1Label", l1, undo);
+    padSt.setProperty("p2Label", l2, undo);
+    padSt.setProperty("p3Label", l3, undo);
+    padSt.setProperty("p4Label", l4, undo);
+    padSt.setProperty("p5Label", l5, undo);
 
     // Push Lua script to pad
     if (! scriptToUse.isEmpty())
     {
-        padSt.setProperty("script", scriptToUse, nullptr);
-        padSt.setProperty("scriptOn", true, nullptr);
+        padSt.setProperty("script", scriptToUse, undo);
+        padSt.setProperty("scriptOn", true, undo);
         proc.grid().runtime(pad).scriptOn.store(true);
         proc.lua().setScript(pad, scriptToUse, true);
     }
@@ -1103,6 +1170,18 @@ void PadEditor::loadCategorySound(int soundIndex)
 
     if (scriptWindow != nullptr)
         scriptWindow->setPad(pad);
+
+    if (id != 1)
+    {
+        auto name = entry.preset.name.startsWith("Default") ? entry.preset.name.fromFirstOccurrenceOf("Default", false, false).trim() : entry.preset.name;
+        nameAfterSound(name.isNotEmpty() ? name : entry.displayName.upToFirstOccurrenceOf(" - ", false, false));
+    }
+    else
+        nameAfterSound(entry.preset.name);
+    proc.getAPVTS().copyState();
+    if (undo != nullptr) undo->beginNewTransaction();
+    if (auditionOnTouchEnabled)
+        proc.triggerAudition(pad, 0.9f);
 }
 
 void PadEditor::showSavePresetDialog()
@@ -1111,67 +1190,24 @@ void PadEditor::showSavePresetDialog()
     if (scriptWindow != nullptr)
         scriptWindow->compileCurrentScript();
 
-    auto* w = new juce::AlertWindow("Save Sound Preset",
-                                    "Save current sound parameters and Lua DSP algorithm:",
-                                    juce::AlertWindow::NoIcon);
-
-    juce::String defaultName = "Custom Sound";
-    if (soundPresetCombo && soundPresetCombo->getText().isNotEmpty())
+    juce::String name = proc.grid().padState(pad).getProperty("name").toString(), category = "Custom";
+    if (const auto* s = soundFor(soundPresetCombo->getSelectedId()))
     {
-        auto curText = soundPresetCombo->getText();
-        if (curText.contains(" - "))
-            defaultName = curText.fromLastOccurrenceOf(" - ", false, false);
-        else
-            defaultName = curText;
+        category = s->category.isNotEmpty() ? s->category : s->preset.category;
+        if (s->preset.isUserPreset) name = s->preset.name;
     }
-    w->addTextEditor("name", defaultName, "Preset Name:");
-
-    const auto categories = ModulePresetManager::getModuleCategories();
-    w->addComboBox("category", categories, "Category:");
-    if (auto* cb = w->getComboBoxComponent("category"))
-    {
-        int selIdx = 1;
-        juce::String curCat = categoryCombo ? categoryCombo->getText() : "Custom";
-
-        auto curMod = ModulePresetManager::getModuleById(currentModuleId);
-        auto curScript = proc.grid().padState(pad).getProperty("script", "").toString();
-        bool isCustomScript = (curScript.trim().isNotEmpty() && curScript.trim() != curMod.scriptCode.trim());
-        if (isCustomScript && (curCat.isEmpty() || curCat == "All Categories"))
-            curCat = "Custom";
-
-        for (int i = 0; i < categories.size(); ++i)
+    auto categories = ModulePresetManager::getModuleCategories();
+    for (const auto& s : ModulePresetManager::getAllSounds())
+        categories.addIfNotAlreadyThere(s.category, true);
+    PresetBox::askToSave(*this, name.isEmpty() ? juce::String("Custom Sound") : name, categories, categories.contains(category, true) ? category : "Custom",
+        [](const juce::String& n, const juce::String&)
         {
-            if (categories[i].equalsIgnoreCase(curCat))
-            {
-                selIdx = i + 1;
-                break;
-            }
-        }
-        cb->setSelectedId(selIdx, juce::dontSendNotification);
-    }
-
-    w->addButton("Save", 1, juce::KeyPress(juce::KeyPress::returnKey));
-    w->addButton("Cancel", 0, juce::KeyPress(juce::KeyPress::escapeKey));
-    w->toFront(true);
-
-    juce::Component::SafePointer<PadEditor> safe(this);
-    w->enterModalState(true, juce::ModalCallbackFunction::create(
-        [safe, w](int result)
-    {
-        std::unique_ptr<juce::AlertWindow> deleter(w);
-        if (safe == nullptr || result != 1) return;
-
-        auto name = w->getTextEditorContents("name").trim();
-        if (name.isEmpty()) return;
-
-        juce::String chosenCat = "Custom";
-        if (auto* cb = w->getComboBoxComponent("category"))
-            chosenCat = cb->getText().trim();
-        if (chosenCat.isEmpty())
-            chosenCat = "Custom";
-
-        safe->saveCurrentSoundPreset(name, chosenCat);
-    }));
+            for (const auto& s : ModulePresetManager::getAllSounds())
+                if (s.preset.isUserPreset && (s.preset.name.equalsIgnoreCase(n) || s.moduleId == ModulePresetManager::userModuleId(n)))
+                    return true;
+            return false;
+        },
+        [this](const juce::String& n, const juce::String& c) { saveCurrentSoundPreset(n, c.isEmpty() ? juce::String("Custom") : c); });
 }
 
 void PadEditor::saveCurrentSoundPreset(const juce::String& name, const juce::String& category)
@@ -1228,9 +1264,7 @@ void PadEditor::saveCurrentSoundPreset(const juce::String& name, const juce::Str
     if (p5Knob) p5Knob->setLabel(p5);
 
     // 3. Generate unique user module ID
-    juce::String safeName = juce::File::createLegalFileName(name).toLowerCase().replace(" ", "_");
-    if (safeName.isEmpty()) safeName = "custom_sound";
-    juce::String userModId = "user_" + safeName;
+    const auto userModId = ModulePresetManager::userModuleId(name);
 
     // 4. Save User Module (Tier 1)
     ModuleInfo mod;
@@ -1298,35 +1332,8 @@ void PadEditor::saveCurrentSoundPreset(const juce::String& name, const juce::Str
     proc.lua().setScript(pad, curScript, true);
     currentModuleId = userModId;
 
-    // 7. Update category combo and populate sounds
-    if (categoryCombo != nullptr)
-    {
-        for (int i = 0; i < categoryCombo->getNumItems(); ++i)
-        {
-            if (categoryCombo->getItemText(i).equalsIgnoreCase(category))
-            {
-                categoryCombo->setSelectedId(i + 1, juce::dontSendNotification);
-                break;
-            }
-        }
-    }
-
-    currentCategorySounds = ModulePresetManager::getSoundsForCategory(category);
-    if (soundPresetCombo != nullptr)
-    {
-        soundPresetCombo->clear(juce::dontSendNotification);
-        int selIdx = 1;
-        for (int i = 0; i < (int) currentCategorySounds.size(); ++i)
-        {
-            soundPresetCombo->addItem(currentCategorySounds[(size_t) i].displayName, i + 1);
-            if (currentCategorySounds[(size_t) i].moduleId == userModId ||
-                currentCategorySounds[(size_t) i].preset.name == name)
-            {
-                selIdx = i + 1;
-            }
-        }
-        soundPresetCombo->setSelectedId(selIdx, juce::dontSendNotification);
-    }
+    // 7. It is in the list now
+    refreshSounds();
 
     if (scriptStatusBadge != nullptr)
     {
@@ -1408,6 +1415,52 @@ ModRingKnob* PadEditor::makeKnob(const char* base, const char* labelText)
     return k;
 }
 
+bool PadEditor::sampleSource() const { return (int) getAPVTSParam("src") == SRC_SAMPLE; }
+
+// A knob for a marker of the waveform. It shows the time in the sample.
+ModRingKnob* PadEditor::makePointKnob(const char* property, const char* labelText, const char* help, double fallback)
+{
+    auto* k = new ModRingKnob("", labelText, svcs);
+    k->setRange(0.0, 1.0);
+    k->setDoubleClickReturnValue(true, fallback);
+    k->setHelp(help);
+    k->textFromValueFunction = [this](double v) -> juce::String
+    {
+        const auto sample = proc.grid().runtime(pad).sample;
+        if (sample == nullptr || sample->sampleRate <= 0.0)
+            return ValueText::number((float) v * 100.f, 1) + "%";
+        const double seconds = v * (double) sample->buffer.getNumSamples() / sample->sampleRate;
+        return seconds < 1.0 ? ValueText::number((float) seconds * 1000.f, 1) + " ms" : ValueText::number((float) seconds, 3) + " s";
+    };
+    k->onDragStart = [this] { proc.getAPVTS().copyState(); if (auto* undo = proc.grid().undo()) undo->beginNewTransaction(); };
+    k->onDragEnd = [this] { if (auto* undo = proc.grid().undo()) undo->beginNewTransaction(); };
+    k->onValueChange = [this, k, property]
+    {
+        proc.grid().setSamplePoint(pad, property, k->getValue());
+        showSamplePoints();
+    };
+    content->addAndMakeVisible(k);
+    return k;
+}
+
+void PadEditor::showSamplePoints()
+{
+    const auto st = proc.grid().padState(pad);
+    const std::pair<ModRingKnob*, double> points[] = { { startKnob, st.getProperty("sampleStart", 0.0) }, { endKnob, st.getProperty("sampleEnd", 1.0) },
+                                                       { loopStartKnob, st.getProperty("loopStart", 0.0) }, { loopEndKnob, st.getProperty("loopEnd", 1.0) } };
+    for (const auto& [knob, value] : points)
+        if (! juce::approximatelyEqual(knob->getValue(), value))
+        {
+            knob->setValue(value, juce::dontSendNotification);
+            knob->repaint();
+        }
+    const bool loop = (bool) st.getProperty("loopOn", false);
+    loopStartKnob->setFaint(! loop);
+    loopEndKnob->setFaint(! loop);
+    if (waveformDisplay != nullptr && waveformDisplay->isVisible())
+        waveformDisplay->updateMarkers();
+}
+
 ModRingKnob* PadEditor::makeChip(const char* destId, const char* labelText)
 {
     auto* k = new ModRingKnob(destId, labelText, svcs, true);
@@ -1450,13 +1503,15 @@ void PadEditor::updateModuleControls(int srcType)
                                juce::dontSendNotification);
 
     if (shapeView) shapeView->setVisible(! isSampler);
+    for (auto* k : pointKnobs) k->setVisible(isSampler);
+    previewToggleBtn->setVisible(! isSampler); // samples are never played by their knobs
+    for (juce::Component* c : std::initializer_list<juce::Component*> { previousSoundBtn, nextSoundBtn }) c->setVisible(! isSampler);
     if (isSampler)
     {
         if (waveformDisplay) waveformDisplay->setVisible(true);
         if (fileBtn) fileBtn->setVisible(true);
         if (sampleLabel) sampleLabel->setVisible(true);
 
-        if (categoryCombo) categoryCombo->setVisible(false);
         if (soundPresetCombo) soundPresetCombo->setVisible(false);
         if (savePresetBtn) savePresetBtn->setVisible(false);
         if (editScriptBtn) editScriptBtn->setVisible(false);
@@ -1478,7 +1533,6 @@ void PadEditor::updateModuleControls(int srcType)
         if (fileBtn) fileBtn->setVisible(false);
         if (sampleLabel) sampleLabel->setVisible(false);
 
-        if (categoryCombo) categoryCombo->setVisible(true);
         if (soundPresetCombo) soundPresetCombo->setVisible(true);
         if (savePresetBtn) savePresetBtn->setVisible(true);
         if (editScriptBtn) editScriptBtn->setVisible(true);
@@ -1508,21 +1562,60 @@ void PadEditor::chooseSample()
 {
     chooser = std::make_unique<juce::FileChooser>("Load sample for pad " + juce::String(pad + 1),
                                                    juce::File::getSpecialLocation(juce::File::userHomeDirectory),
-                                                   "*.wav;*.aif;*.aiff;*.flac;*.mp3;*.ogg", this);
+                                                   PadGrid::sampleWildcard(), this);
     juce::Component::SafePointer<PadEditor> safe(this);
-    chooser->launchAsync(juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles,
+    chooser->launchAsync(juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles | juce::FileBrowserComponent::canSelectMultipleItems,
                          [safe](const juce::FileChooser& fc)
     {
-        if (safe == nullptr) return;
-        const auto f = fc.getResult();
-        if (f.existsAsFile())
-        {
-            safe->proc.grid().loadSamples(safe->pad, { f });
-            safe->updateSampleLabel();
-            if (safe->waveformDisplay != nullptr)
-                safe->waveformDisplay->refresh();
-        }
+        if (safe != nullptr && ! fc.getResults().isEmpty())
+            safe->loadSampleFiles(fc.getResults());
     });
+}
+
+void PadEditor::loadSampleFiles(const juce::Array<juce::File>& files)
+{
+    if (! proc.grid().loadSamples(pad, files))
+    {
+        juce::AlertWindow::showMessageBoxAsync(juce::MessageBoxIconType::WarningIcon, "FORGE64 by mtyas",
+                                               "\"" + files[0].getFileName() + "\" could not be read as audio.", "OK", this);
+        return;
+    }
+    waveformDisplay->refresh();
+    refreshSound();
+    updateSampleLabel();
+    showSamplePoints();
+    proc.triggerAudition(pad);
+}
+
+bool PadEditor::isInterestedInFileDrag(const juce::StringArray& files)
+{
+    return ! inPLockMode && std::any_of(files.begin(), files.end(), [](const juce::String& f) { return PadGrid::canLoad(juce::File(f)); });
+}
+
+void PadEditor::fileDragEnter(const juce::StringArray&, int, int) { fileOver = true; repaint(); }
+void PadEditor::fileDragExit(const juce::StringArray&) { fileOver = false; repaint(); }
+
+void PadEditor::filesDropped(const juce::StringArray& files, int, int)
+{
+    fileOver = false;
+    repaint();
+    juce::Array<juce::File> list;
+    for (const auto& f : files)
+        if (PadGrid::canLoad(juce::File(f)))
+            list.add(juce::File(f));
+    if (! list.isEmpty())
+        loadSampleFiles(list);
+}
+
+void PadEditor::paintOverChildren(juce::Graphics& g)
+{
+    if (! fileOver)
+        return;
+    g.fillAll(ui::bg().withAlpha(0.8f));
+    g.setColour(ui::accent());
+    g.drawRoundedRectangle(getLocalBounds().toFloat().reduced(8.f), 8.f, 2.f);
+    g.setFont(uiFont(20.f, true));
+    g.drawText("Drop to play this sample on pad " + juce::String(pad + 1), getLocalBounds(), juce::Justification::centred);
 }
 
 void PadEditor::updateIfxLabels(int ifxType)
@@ -1627,7 +1720,8 @@ void PadEditor::Content::resized()
     put(o.colourBtn, 26, 4);
     put(o.nameEdit, 170, 8);
     put(o.playBtn, 56, 4);
-    put(o.previewToggleBtn, 104, 4);
+    put(o.followBtn, 100, 4);
+    put(o.previewToggleBtn, 100, 4);
     o.srcCombo->setBounds(head.removeFromRight(170));
 
     // Heights: the picture and the curves share what is left after the fixed parts
@@ -1644,8 +1738,9 @@ void PadEditor::Content::resized()
         auto top = c.removeFromTop(24);
         o.captions[0]->setBounds(top.removeFromLeft(66));
         auto lua = top;
-        o.categoryCombo->setBounds(lua.removeFromLeft(140));   lua.removeFromLeft(5);
-        o.soundPresetCombo->setBounds(lua.removeFromLeft(220)); lua.removeFromLeft(12);
+        o.previousSoundBtn->setBounds(lua.removeFromLeft(24));  lua.removeFromLeft(3);
+        o.soundPresetCombo->setBounds(lua.removeFromLeft(311)); lua.removeFromLeft(3);
+        o.nextSoundBtn->setBounds(lua.removeFromLeft(24));      lua.removeFromLeft(12);
         o.savePresetBtn->setBounds(lua.removeFromLeft(100));   lua.removeFromLeft(5);
         o.editScriptBtn->setBounds(lua.removeFromLeft(100));   lua.removeFromLeft(5);
         o.aiPromptBtn->setBounds(lua.removeFromLeft(82));      lua.removeFromLeft(8);
@@ -1661,7 +1756,7 @@ void PadEditor::Content::resized()
         if (picture > 0) c.removeFromTop(6);
         const auto knobs = c.removeFromTop(knobRow);
         if (isSampler)
-            row({ o.satkKnob, o.sdecKnob, o.ssusKnob, o.srelKnob, o.tuneKnob, o.drvKnob, o.lvlKnob, o.panKnob }, knobs);
+            row({ o.startKnob, o.endKnob, o.loopStartKnob, o.loopEndKnob, o.satkKnob, o.sdecKnob, o.ssusKnob, o.srelKnob, o.tuneKnob, o.drvKnob, o.lvlKnob, o.panKnob }, knobs);
         else
             row({ o.p1Knob, o.p2Knob, o.p3Knob, o.p4Knob, o.p5Knob, o.tuneKnob, o.decKnob, o.drvKnob, o.lvlKnob, o.panKnob }, knobs);
     }

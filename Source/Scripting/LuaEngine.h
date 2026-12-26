@@ -37,6 +37,9 @@ public:
     void setScript(int pad, const juce::String& code, bool enable);   // message thread
     bool enabledFor(int pad) const { return slots[(size_t) pad].enabled.load(); }
     juce::String errorFor(int pad) const;
+    // What setScript() was last given. Message thread only
+    const juce::String& codeOf(int pad) const { return slots[(size_t) pad].code; }
+    bool wantedOn(int pad) const { return slots[(size_t) pad].wanted; }
 
     /** What the pad's script shows with watch("name", value). Message thread only */
     struct Watched { juce::String name; float value, low, high; };
@@ -71,7 +74,8 @@ private:
     {
         juce::CriticalSection lock;      // setScript (message) vs process (audio)
         std::atomic<bool> enabled { false };
-        juce::String error;
+        juce::String error, code;
+        bool wanted = false;
 
         // A name is written before the count that makes it visible, and does not change after that
         struct Watch { char name[24] {}; std::atomic<float> value { 0.f }, low { 0.f }, high { 0.f }; std::atomic<bool> fresh { true }; };

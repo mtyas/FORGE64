@@ -5,6 +5,7 @@
 #include "UI/ModRingKnob.h"
 #include "UI/PadGridView.h"
 #include "UI/PadEditor.h"
+#include "UI/PresetBar.h"
 #include "UI/ModPanel.h"
 #include "UI/MixerFXPage.h"
 #include "UI/SequencerPage.h"
@@ -46,6 +47,8 @@ public:
 
     void setBank(int b);
     void showGrid();
+    void browsePresets(bool kits); // on the pads page
+    void followPlayedPad(); // the window's timer calls it
     // Everything in the window lives in here and is drawn at one design size, then scaled to the window
     juce::Component& getCanvas() { return canvas; }
     static constexpr int kDesignW = 1200, kDesignH = 800;
@@ -64,7 +67,9 @@ private:
     void timerCallback() override;
     juce::Rectangle<int> centerBounds() const;
     void layoutCenter();
-    void rebuildPadEditor();
+    void rebuildPadEditor(bool fade = true);
+    void showPadsOfBank(int b);
+    void refreshAfterUndo();
     void showKitMenu();
     void showBankMenu();
     void showPadMenu();
@@ -103,6 +108,7 @@ private:
     juce::File lastKit;
 
     std::unique_ptr<PadGridView> grid;
+    std::unique_ptr<PresetBar> presetBar;
     std::unique_ptr<PadEditor> padEdit;
     std::unique_ptr<MixerFXPage> mixerPage;
     std::unique_ptr<SequencerPage> seqPage;
@@ -116,6 +122,7 @@ private:
     int currentBank = 0;
     int zoomedPad = -1;
     int selectedPad = -1;
+    uint32_t seenMidiPads = 0;
     bool isInitialized = false;
 };
 

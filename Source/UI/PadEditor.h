@@ -4,6 +4,7 @@
 #include "ModRingKnob.h"
 #include "ModPanel.h"
 #include "WaveformDisplay.h"
+#include "PresetBox.h"
 #include "EQGraphView.h"
 #include "CompGraphView.h"
 #include "VCFGraphView.h"
@@ -19,7 +20,7 @@ class PadShapeView;
 
 class Forge64Processor;
 
-class PadEditor : public juce::Component, private juce::Timer
+class PadEditor : public juce::Component, public juce::FileDragAndDropTarget, private juce::Timer
 {
 public:
     PadEditor(Forge64Processor& p, ModRingKnob::Services& svcs, int globalPad,
@@ -30,6 +31,13 @@ public:
     void paint(juce::Graphics& g) override;
     int padIndex() const { return pad; }
 
+    // Audio files dropped anywhere on the page: the pad plays them (several become its layers)
+    bool isInterestedInFileDrag(const juce::StringArray& files) override;
+    void fileDragEnter(const juce::StringArray&, int, int) override;
+    void fileDragExit(const juce::StringArray&) override;
+    void filesDropped(const juce::StringArray& files, int, int) override;
+    void paintOverChildren(juce::Graphics& g) override;
+
     // Step P-Lock Mode
     void enterPLockMode(int trackIdx, int stepIdx);
     void exitPLockMode();
@@ -38,6 +46,10 @@ public:
     int  getPLockStep() const { return pLockStep; }
 
     std::function<void(int newPad)> onPadChanged;
+    // Something is open or being typed that must not vanish because another pad is played
+    bool isBusy() const;
+    // The pad's sound was changed from elsewhere, for example by Undo
+    void refreshSound();
 
 private:
     class Content;
@@ -49,6 +61,8 @@ private:
     void updateModuleControls(int srcType);
     void updateSampleLabel();
     void chooseSample();
+    void loadSampleFiles(const juce::Array<juce::File>& files);
+    bool fileOver = false;
     void updateIfxLabels(int ifxType);
 
     void visibilityChanged() override;
@@ -61,8 +75,10 @@ private:
     float getAPVTSParam(const char* base) const;
 
     // Unified Category Presets
-    void populateCategorySounds(const juce::String& category);
-    void loadCategorySound(int soundIndex);
+    void refreshSounds();
+    void loadSound(int id);
+    const ModulePresetManager::CategorySoundEntry* soundFor(int id) const;
+    void nameAfterSound(const juce::String& name);
     void showSavePresetDialog();
     void saveCurrentSoundPreset(const juce::String& name, const juce::String& category);
 
@@ -87,7 +103,7 @@ private:
     std::unique_ptr<LuaScriptEditorWindow> scriptWindow;
 
     // Header & P-Lock Banner
-    juce::TextButton *prevPadBtn = nullptr, *nextPadBtn = nullptr, *playBtn = nullptr, *previewToggleBtn = nullptr, *colourBtn = nullptr, *fileBtn = nullptr;
+    juce::TextButton *prevPadBtn = nullptr, *nextPadBtn = nullptr, *playBtn = nullptr, *previewToggleBtn = nullptr, *followBtn = nullptr, *colourBtn = nullptr, *fileBtn = nullptr;
     juce::Label *padLabel = nullptr, *nameEdit = nullptr, *sampleLabel = nullptr;
     juce::Label *moduleCaption = nullptr;
     static inline bool auditionOnTouchEnabled = true;
@@ -104,8 +120,8 @@ private:
 
     // Source & Unified Presets
     juce::ComboBox *srcCombo = nullptr;
-    juce::ComboBox *categoryCombo = nullptr;
-    juce::ComboBox *soundPresetCombo = nullptr;
+    PresetBox *soundPresetCombo = nullptr;
+    juce::TextButton *previousSoundBtn = nullptr, *nextSoundBtn = nullptr;
     juce::TextButton *savePresetBtn = nullptr, *editScriptBtn = nullptr, *aiPromptBtn = nullptr;
     juce::Label *scriptStatusBadge = nullptr;
 
@@ -133,6 +149,11 @@ private:
                 *p4Knob = nullptr, *p5Knob = nullptr;
 
     ModRingKnob *satkKnob = nullptr, *sdecKnob = nullptr, *ssusKnob = nullptr, *srelKnob = nullptr;
+    ModRingKnob *startKnob = nullptr, *endKnob = nullptr, *loopStartKnob = nullptr, *loopEndKnob = nullptr;
+    std::vector<ModRingKnob*> pointKnobs;
+    ModRingKnob* makePointKnob(const char* property, const char* label, const char* help, double fallback);
+    void showSamplePoints();
+    bool sampleSource() const;
     ModRingKnob *ifx1Knob = nullptr, *ifx2Knob = nullptr, *ifx3Knob = nullptr, *ifx4Knob = nullptr;
 
     std::vector<juce::Label*> captions; // module, filter, EQ, compressor, insert effect, sends
@@ -146,7 +167,8 @@ private:
     std::vector<std::unique_ptr<juce::ComboBoxParameterAttachment>> comboAtt;
 
     juce::String currentModuleId = "kick_808";
-    std::vector<ModulePresetManager::CategorySoundEntry> currentCategorySounds;
+    ModulePresetManager::CategorySoundEntry padSound; // what the pad holds, if that is not one of the list
+    bool hasPadSound = false;
 };
 
 } // namespace f64

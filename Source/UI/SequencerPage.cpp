@@ -2,6 +2,7 @@
 #include "SequencerRecordControl.h"
 #include "../PluginProcessor.h"
 #include "../Presets/SequencePresetManager.h"
+#include "../Presets/PresetManager.h"
 #include "../Engine/StepLockOperations.h"
 #include "../Engine/ValueText.h"
 
@@ -1060,48 +1061,40 @@ SequencerPage::SequencerPage(Forge64Processor& processor)
     patternBtns[0]->setToggleState(true, juce::dontSendNotification);
 
     // Pattern Presets
-    presetCombo = std::make_unique<juce::ComboBox>();
+    presetCombo = std::make_unique<PresetBox>("FORGE64 patterns");
     ui::styleCombo(*presetCombo);
-    presetCombo->setTextWhenNothingSelected("Load a preset...");
-    presetCombo->setTooltip("Sequence presets (Factory & User presets)");
+    presetCombo->setTextWhenNothingSelected("Load a pattern...");
+    presetCombo->setTooltip("Ready-made patterns and your own, by category, with your favourites. One replaces the pattern that you see; Undo brings it back.");
     refreshPresetCombo();
-    presetCombo->onChange = [this]
+    presetCombo->onChange = [this] { loadListedPreset(presetCombo->getSelectedId() - 1); };
+    const auto listed = [this](int id) { return juce::isPositiveAndBelow(id - 1, (int) listedPresets.size()) ? &listedPresets[(size_t) id - 1] : nullptr; };
+    presetCombo->isOwn = [listed](int id) { const auto* p = listed(id); return p != nullptr && p->own; };
+    presetCombo->remove = [this, listed](int id)
     {
-        const int id = presetCombo->getSelectedId();
-        if (id >= 1 && id <= 5)
-        {
-            confirmLoadPreset(id, presetCombo->getText(), [this, id] { seq.loadFactoryPreset(id - 1); });
-        }
-        else if (id >= 100 && id < 900)
-        {
-            const auto name = presetCombo->getText();
-            confirmLoadPreset(id, name, [this, name]
-            {
-                SequencePresetManager::loadPreset(name, seq, seq.selectedPatternIndex());
-            });
-        }
-        else if (id == 990)
-        {
-            presetCombo->setSelectedId(lastLoadedPresetId, juce::dontSendNotification);
-            promptSaveSequence();
-        }
-        else if (id == 991)
-        {
-            presetCombo->setSelectedId(lastLoadedPresetId, juce::dontSendNotification);
-            importSequenceFile();
-        }
-        else if (id == 992)
-        {
-            presetCombo->setSelectedId(lastLoadedPresetId, juce::dontSendNotification);
-            exportSequenceFile();
-        }
+        if (const auto* p = listed(id); p != nullptr && p->own) p->file.moveToTrash();
+        refreshPresetCombo();
+    };
+    presetCombo->rename = [this, listed](int id, const juce::String& name)
+    {
+        if (const auto* p = listed(id); p != nullptr && p->own)
+            PresetManager::renameFile(p->file, name);
+        refreshPresetCombo();
     };
     addAndMakeVisible(presetCombo.get());
+    previousPreset.onClick = [this] { presetCombo->step(-1); };
+    nextPreset.onClick = [this] { presetCombo->step(1); };
+    previousPreset.setTooltip("Previous pattern preset");
+    nextPreset.setTooltip("Next pattern preset");
+    for (auto* b : { &previousPreset, &nextPreset })
+    {
+        ui::styleButton(*b);
+        addAndMakeVisible(b);
+    }
 
-    saveSeqBtn = std::make_unique<juce::TextButton>("SAVE");
+    saveSeqBtn = std::make_unique<juce::TextButton>("SAVE...");
     ui::styleButton(*saveSeqBtn);
-    saveSeqBtn->setTooltip("Save current pattern as sequence preset");
-    saveSeqBtn->onClick = [this] { promptSaveSequence(); };
+    saveSeqBtn->setTooltip("Save this pattern as a preset, or write it to a file or read it from one");
+    saveSeqBtn->onClick = [this] { showFileMenu(); };
     addAndMakeVisible(saveSeqBtn.get());
 
     // Lock View & Quick Edit mode controls
@@ -1537,8 +1530,10 @@ void SequencerPage::resized()
     place(*playBtn, 50, 12);
     place(*swingLabel, 44, 0);
     place(*swingSlider, 116, 12);
-    saveSeqBtn->setBounds(bar.removeFromRight(56).withTrimmedRight(10));
-    presetCombo->setBounds(bar.withTrimmedRight(4));
+    saveSeqBtn->setBounds(bar.removeFromRight(66).withTrimmedRight(10));
+    previousPreset.setBounds(bar.removeFromLeft(22));
+    nextPreset.setBounds(bar.removeFromRight(26).withTrimmedRight(4));
+    presetCombo->setBounds(bar.reduced(3, 0));
 
     // Patterns
     bar = { 8, 36, w - 16, 24 };
@@ -1610,106 +1605,65 @@ void SequencerPage::resized()
 void SequencerPage::refreshPresetCombo()
 {
     if (presetCombo == nullptr) return;
+    const auto before = presetCombo->getText();
+    listedPresets = SequencePresetManager::list();
     presetCombo->clear(juce::dontSendNotification);
-
-    presetCombo->addItem("Factory presets", 900);
-    presetCombo->setItemEnabled(900, false);
-    presetCombo->addItem("4-on-the-Floor Techno", 1);
-    presetCombo->addItem("Trap 808 & Rolls", 2);
-    presetCombo->addItem("Polymetric 5/7/16", 3);
-    presetCombo->addItem("Breakbeat Funk", 4);
-    presetCombo->addItem("Afro Clave", 5);
-
-    auto userPresets = SequencePresetManager::getUserPresetNames();
-    presetCombo->addSeparator();
-    presetCombo->addItem("Your presets", 901);
-    presetCombo->setItemEnabled(901, false);
-
-    if (userPresets.isEmpty())
+    juce::String category;
+    int selected = 0;
+    for (int i = 0; i < (int) listedPresets.size(); ++i)
     {
-        presetCombo->addItem("None saved yet", 902);
-        presetCombo->setItemEnabled(902, false);
+        const auto& p = listedPresets[(size_t) i];
+        if (p.category != category)
+            presetCombo->addSectionHeading(category = p.category);
+        presetCombo->addItem(p.name, i + 1);
+        if (p.name == before) selected = i + 1;
     }
-    else
-    {
-        for (int i = 0; i < userPresets.size(); ++i)
-        {
-            presetCombo->addItem(userPresets[i], 100 + i);
-        }
-    }
-
-    presetCombo->addSeparator();
-    presetCombo->addItem("Save Sequence...", 990);
-    presetCombo->addItem("Import Sequence File...", 991);
-    presetCombo->addItem("Export Sequence File...", 992);
+    presetCombo->setSelectedId(selected, juce::dontSendNotification);
 }
 
-void SequencerPage::confirmLoadPreset(int id, const juce::String& name, std::function<void()> loadAction)
+void SequencerPage::loadListedPreset(int index)
 {
-    auto* w = new juce::AlertWindow("Load Sequence",
-                                    "Loading sequence preset '" + name + "' will overwrite your current pattern.\n"
-                                    "Any unsaved work will be lost!\n\nDo you want to proceed?",
-                                    juce::AlertWindow::WarningIcon);
-    w->addButton("Load", 1, juce::KeyPress(juce::KeyPress::returnKey));
-    w->addButton("Cancel", 0, juce::KeyPress(juce::KeyPress::escapeKey));
-    w->toFront(true);
+    if (! juce::isPositiveAndBelow(index, (int) listedPresets.size()))
+        return;
+    SequencePresetManager::load(listedPresets[(size_t) index], seq);
+    refreshFromSequencer();
+    repaint();
+}
 
+void SequencerPage::showFileMenu()
+{
+    juce::PopupMenu menu;
+    menu.addItem(1, "Save as a Preset...");
+    menu.addSeparator();
+    menu.addItem(2, "Import from a File...");
+    menu.addItem(3, "Export to a File...");
     juce::Component::SafePointer<SequencerPage> safe(this);
-    w->enterModalState(true, juce::ModalCallbackFunction::create([safe, w, id, loadAction](int result)
+    menu.setLookAndFeel(&getLookAndFeel());
+    menu.showMenuAsync(juce::PopupMenu::Options().withTargetComponent(saveSeqBtn.get()), [safe](int result)
     {
-        std::unique_ptr<juce::AlertWindow> deleter(w);
         if (safe == nullptr) return;
-        if (result == 1)
-        {
-            safe->lastLoadedPresetId = id;
-            loadAction();
-            safe->refreshFromSequencer();
-            safe->repaint();
-        }
-        else
-        {
-            if (safe->presetCombo)
-                safe->presetCombo->setSelectedId(safe->lastLoadedPresetId, juce::dontSendNotification);
-        }
-    }));
+        if (result == 1) safe->promptSaveSequence();
+        else if (result == 2) safe->importSequenceFile();
+        else if (result == 3) safe->exportSequenceFile();
+    });
 }
 
 void SequencerPage::promptSaveSequence()
 {
-    auto* w = new juce::AlertWindow("Save Sequence Preset",
-                                    "Enter a name for this sequence preset:",
-                                    juce::AlertWindow::QuestionIcon);
-    juce::String defName = seq.currentPattern().name;
-    if (defName.isEmpty() || defName.startsWith("Pattern "))
-        defName = "My Sequence";
-    w->addTextEditor("name", defName, "Preset Name:");
-    w->addButton("Save", 1, juce::KeyPress(juce::KeyPress::returnKey));
-    w->addButton("Cancel", 0, juce::KeyPress(juce::KeyPress::escapeKey));
-    w->toFront(true);
-
-    juce::Component::SafePointer<SequencerPage> safe(this);
-    w->enterModalState(true, juce::ModalCallbackFunction::create([safe, w](int result)
-    {
-        std::unique_ptr<juce::AlertWindow> deleter(w);
-        if (safe == nullptr || result != 1) return;
-        auto name = w->getTextEditorContents("name").trim();
-        if (name.isEmpty()) return;
-
-        if (SequencePresetManager::savePreset(name, safe->seq, safe->seq.selectedPatternIndex()))
+    juce::String name = seq.currentPattern().name;
+    if (name.isEmpty() || name.startsWith("Pattern "))
+        name = "My pattern";
+    const auto fileFor = [](const juce::String& n) { return SequencePresetManager::getPresetsDirectory().getChildFile(n + ".f64seq"); };
+    PresetBox::askToSave(*this, name, {}, {}, [fileFor](const juce::String& n, const juce::String&) { return fileFor(n).existsAsFile(); },
+        [this](const juce::String& n, const juce::String&)
         {
-            safe->refreshPresetCombo();
-            auto userPresets = SequencePresetManager::getUserPresetNames();
-            for (int i = 0; i < userPresets.size(); ++i)
-            {
-                if (userPresets[i] == name)
-                {
-                    safe->lastLoadedPresetId = 100 + i;
-                    safe->presetCombo->setSelectedId(100 + i, juce::dontSendNotification);
-                    break;
-                }
-            }
-        }
-    }));
+            if (! SequencePresetManager::savePreset(n, seq, seq.selectedPatternIndex()))
+                return;
+            refreshPresetCombo();
+            for (int i = 0; i < (int) listedPresets.size(); ++i)
+                if (listedPresets[(size_t) i].own && listedPresets[(size_t) i].name == n)
+                    presetCombo->setSelectedId(i + 1, juce::dontSendNotification);
+        });
 }
 
 void SequencerPage::importSequenceFile()
@@ -1726,10 +1680,10 @@ void SequencerPage::importSequenceFile()
         auto file = fc.getResult();
         if (file.existsAsFile() && safe != nullptr)
         {
-            safe->confirmLoadPreset(991, file.getFileNameWithoutExtension(), [safe, file]
-            {
-                SequencePresetManager::loadPresetFromFile(file, safe->seq, safe->seq.selectedPatternIndex());
-            });
+            SequencePresetManager::load({ file.getFileNameWithoutExtension(), {}, file }, safe->seq);
+            safe->presetCombo->setSelectedId(0, juce::dontSendNotification);
+            safe->refreshFromSequencer();
+            safe->repaint();
         }
     });
 }
