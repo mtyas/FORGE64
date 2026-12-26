@@ -1,4 +1,5 @@
 #include "ModulePresetManager.h"
+#include "MoveToBin.h"
 
 namespace f64 {
 
@@ -2506,7 +2507,7 @@ bool ModulePresetManager::saveSoundPreset(const SoundPreset& preset)
 bool ModulePresetManager::deleteSoundPreset(const juce::String& moduleId, const juce::String& presetName, bool toTrash)
 {
     forgetSounds();
-    const auto away = [toTrash](const juce::File& file) { return toTrash ? file.moveToTrash() : file.deleteFile(); };
+    const auto away = [toTrash](const juce::File& file) { return toTrash ? moveToBin(file) : file.deleteFile(); };
     bool ok = false;
     auto dir = getSoundPresetsDir(moduleId);
     auto f = dir.getChildFile(presetName + ".f64snd");

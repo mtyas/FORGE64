@@ -1,6 +1,7 @@
 #include "PresetBar.h"
 #include "UICommon.h"
 #include "../PluginProcessor.h"
+#include "../Presets/MoveToBin.h"
 
 namespace f64 {
 
@@ -27,7 +28,7 @@ void PresetBar::setUp(Row& row, bool kits)
     row.box.describe = [&row](int id) { return juce::isPositiveAndBelow(id - 1, (int) row.list.size()) ? row.list[(size_t) id - 1].about : juce::String(); };
     row.box.remove = [this, &row, kits](int id)
     {
-        if (row.box.isOwn(id)) row.list[(size_t) id - 1].file.moveToTrash();
+        if (row.box.isOwn(id)) moveToBin(row.list[(size_t) id - 1].file);
         fill(row, kits);
     };
     row.box.rename = [this, &row, kits](int id, const juce::String& name)

@@ -5,6 +5,7 @@
 #include "../Presets/PresetManager.h"
 #include "../Engine/StepLockOperations.h"
 #include "../Engine/ValueText.h"
+#include "../Presets/MoveToBin.h"
 
 namespace f64 {
 
@@ -1071,7 +1072,7 @@ SequencerPage::SequencerPage(Forge64Processor& processor)
     presetCombo->isOwn = [listed](int id) { const auto* p = listed(id); return p != nullptr && p->own; };
     presetCombo->remove = [this, listed](int id)
     {
-        if (const auto* p = listed(id); p != nullptr && p->own) p->file.moveToTrash();
+        if (const auto* p = listed(id); p != nullptr && p->own) moveToBin(p->file);
         refreshPresetCombo();
     };
     presetCombo->rename = [this, listed](int id, const juce::String& name)
