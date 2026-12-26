@@ -20,6 +20,16 @@
 
 ## 🥁 Sonic Punch & Overview
 
+### New in v0.97
+
+- Each pad shows the shape of its sound before you play it, and draws it again when you change the pad.
+- **FOLLOW KEYS** in PAD EDIT moves the page to the pad you play on your MIDI keyboard. It is off by default.
+- **START**, **END**, **LOOP START** and **LOOP END** knobs for samples. Changing a value no longer plays the sample.
+- Drop samples anywhere on the PAD EDIT page, not only on the pads.
+- A preset browser for kits, banks, sounds and patterns, with groups, favourites, last used, search and random. Undo also covers loading them.
+- The bank buttons A to D bring you back to the pads.
+- Fixed: the master EQ drew its points but not its curve. A factory kit now replaces samples and scripts from the kit before.
+
 ### New in v0.96
 
 - **New interface.** Every page fits without scrolling and scales with the window. Values have real units and can be typed; filter, EQ, compressor, LFO and envelope curves can be dragged; every control has help.
@@ -29,16 +39,6 @@
 - **Drag MIDI and audio** from the sequencer page straight into your DAW: the last 1 to 16 bars, on the beat.
 - **Follows the song position.** Start playback anywhere and the patterns line up. Before, they always began at step 1.
 - Fixed: a second step with early microtiming played twice in the first bar.
-
-### New since v0.96
-
-- Each pad shows the shape of its sound before you play it, and draws it again when you change the pad.
-- **FOLLOW KEYS** in PAD EDIT moves the page to the pad you play on your MIDI keyboard. It is off by default.
-- **START**, **END**, **LOOP START** and **LOOP END** knobs for samples. Changing a value no longer plays the sample.
-- Drop samples anywhere on the PAD EDIT page, not only on the pads.
-- A preset browser for kits, banks, sounds and patterns, with groups, favourites, last used, search and random. Undo also covers loading them.
-- The bank buttons A to D bring you back to the pads.
-- Fixed: the master EQ drew its points but not its curve. A factory kit now replaces samples and scripts from the kit before.
 
 ### New in v0.95
 

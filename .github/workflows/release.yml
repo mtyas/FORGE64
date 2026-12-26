@@ -9,9 +9,9 @@ on:
   workflow_dispatch:
     inputs:
       release_tag:
-        description: 'Release tag (e.g. v0.96)'
+        description: 'Release tag (e.g. v0.97)'
         required: false
-        default: 'v0.96'
+        default: 'v0.97'
 
 permissions:
   contents: write
@@ -251,13 +251,13 @@ jobs:
             - 🐧 **Linux (x64)**: [`FORGE64-Linux.tar.gz`](https://github.com/mtyas/FORGE64/releases/download/${{ steps.tag_info.outputs.tag }}/FORGE64-Linux.tar.gz)
 
             ### New in this version
-            - **New interface.** Every page fits without scrolling and scales with the window. Values have real units and can be typed; filter, EQ, compressor, LFO and envelope curves can be dragged; every control has help.
-            - **Limiter controls**, renamable macros, and a working **Bus Compressor** aux effect.
-            - **Step conditions.** The **WHEN** view plays a step on, say, the second of every four times round, only the first time, or only during a fill.
-            - **Fills.** Press **FILL**, or automate `Sequencer Fill`.
-            - **Drag MIDI and audio** from the sequencer page straight into your DAW: the last 1 to 16 bars, on the beat.
-            - **Follows the song position.** Start playback anywhere and the patterns line up. Before, they always began at step 1.
-            - Fixed: a second step with early microtiming played twice in the first bar.
+            - Each pad shows the shape of its sound before you play it, and draws it again when you change the pad.
+            - **FOLLOW KEYS** in PAD EDIT moves the page to the pad you play on your MIDI keyboard. It is off by default.
+            - **START**, **END**, **LOOP START** and **LOOP END** knobs for samples. Changing a value no longer plays the sample.
+            - Drop samples anywhere on the PAD EDIT page, not only on the pads.
+            - A preset browser for kits, banks, sounds and patterns, with groups, favourites, last used, search and random. Undo also covers loading them.
+            - The bank buttons A to D bring you back to the pads.
+            - Fixed: the master EQ drew its points but not its curve. A factory kit now replaces samples and scripts from the kit before.
 
             ### Highlights
             - **64 Independent Drum Cells**: 4 banks (A, B, C, D) with 64 distinct default sounds and module parameter maps.
