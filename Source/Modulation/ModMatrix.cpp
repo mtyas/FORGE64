@@ -251,6 +251,18 @@ void ModMatrix::resetSourcesForPad(int pad, int sampleOffset)
     }
 }
 
+void ModMatrix::hitPad(int pad, int note, int sampleOffset)
+{
+    resetSourcesForPad(pad, sampleOffset);
+    for (int i = 0; i < kNumEnv; ++i)
+    {
+        auto* env = static_cast<EnvSource*>(sources[(size_t) slotEnv(i)].get());
+        const int tp = env->triggerPad.load(), tn = env->triggerNote.load();
+        if ((tp == -1 && tn == -1) || tp == pad || (tn >= 0 && tn == note))
+            env->scheduleTrigger(sampleOffset);
+    }
+}
+
 void ModMatrix::triggerVoice(int voiceId)
 {
     if (voiceId < 0 || voiceId >= kMaxVoices)
@@ -314,6 +326,7 @@ std::shared_ptr<const ModMatrix::Cache> ModMatrix::cacheSnapshot() const
 
 void ModMatrix::rebuildCache()
 {
+    ++changes;
     auto c = std::make_shared<Cache>();
 
     for (int i = 0; i < matTree.getNumChildren(); ++i)
@@ -501,6 +514,7 @@ void ModMatrix::valueTreePropertyChanged(juce::ValueTree& tree, const juce::Iden
         if (idx >= 0 && idx < kNumSlots)
         {
             sources[(size_t) idx]->syncFromState();
+            ++changes;
             if (prop.toString() == "enabled")
                 rebuildCache();
         }

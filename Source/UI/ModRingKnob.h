@@ -10,6 +10,7 @@ namespace f64 {
 // control draws a coloured arc (per source class) showing its current
 // contribution, plus a dot for the effective value. Also a drop target for
 // modulation source badges ("f64mod:<slot>") - the drag & drop patching UX.
+// Without a destId it sets something that is not a parameter: no MIDI learn and no modulations.
 // In "chip" mode it renders as a small round drop zone (voice destinations).
 class ModRingKnob : public juce::Slider, public juce::DragAndDropTarget, private juce::Timer
 {

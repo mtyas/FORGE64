@@ -30,6 +30,16 @@
 - **Follows the song position.** Start playback anywhere and the patterns line up. Before, they always began at step 1.
 - Fixed: a second step with early microtiming played twice in the first bar.
 
+### New since v0.96
+
+- Each pad shows the shape of its sound before you play it, and draws it again when you change the pad.
+- **FOLLOW KEYS** in PAD EDIT moves the page to the pad you play on your MIDI keyboard. It is off by default.
+- **START**, **END**, **LOOP START** and **LOOP END** knobs for samples. Changing a value no longer plays the sample.
+- Drop samples anywhere on the PAD EDIT page, not only on the pads.
+- A preset browser for kits, banks, sounds and patterns, with groups, favourites, last used, search and random. Undo also covers loading them.
+- The bank buttons A to D bring you back to the pads.
+- Fixed: the master EQ drew its points but not its curve. A factory kit now replaces samples and scripts from the kit before.
+
 ### New in v0.95
 
 - Loaded bank pads show their own named Lua DSP preset and retain their personal scripts.
@@ -124,6 +134,11 @@ FORGE64 is the rhythmic powerhouse of the **MTYAS Audio Suite**, designed to fee
 |:---:|:---:|
 | ![Lua Editor](docs/images/forge64_lua_editor.png) | ![Pad Edit](docs/images/forge64_pad_edit.png) |
 | *Live DSP code editor with syntax highlighting, real-time compilation, and AI prompt generator.* | *Per-pad 5 macro knobs, 24dB resonant VCF, 3-band parametric EQ, VCA compressor, and 22 insert FX.* |
+
+| Samples With Start, End & Loop Points | Preset Browser |
+|:---:|:---:|
+| ![Sampler](docs/images/forge64_sampler.png) | ![Presets](docs/images/forge64_presets.png) |
+| *Drag the markers or turn the knobs, then shape, filter and mix the sample like any other pad.* | *Kits, banks, sounds and patterns in groups, with favourites, last used and search.* |
 
 | Polyrhythmic Step Sequencer & P-Locks | Studio Mixing & Mastering Console |
 |:---:|:---:|

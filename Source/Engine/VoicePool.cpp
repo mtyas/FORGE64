@@ -91,6 +91,8 @@ void VoicePool::applyEvent(const VoiceEvent& e, double sr, const PadParams& pp, 
             int pick = 0;
             if (mode == LAYER_VELOCITY)
                 pick = juce::jlimit(0, count - 1, (int) (e.vel * (float) count));
+            else if (silent)
+                pick = 0;
             else if (mode == LAYER_ROUND_ROBIN)
                 pick = (int) (rt.layerCounter++ % (unsigned) count);
             else
@@ -316,8 +318,11 @@ void VoicePool::applyEvent(const VoiceEvent& e, double sr, const PadParams& pp, 
     if (mod != nullptr)
         mod->triggerVoice(t->voiceId);
 
-    rt.lastHitStamp = clock;
-    rt.lastVel = e.vel;
+    if (! silent)
+    {
+        rt.lastHitStamp = clock;
+        rt.lastVel = e.vel;
+    }
 }
 
 void VoicePool::renderSegment(Voice& v, float* L, float* R, int from, int to,

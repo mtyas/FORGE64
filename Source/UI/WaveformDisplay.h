@@ -14,6 +14,8 @@ public:
     void setSample(SampleManager::Ptr s);
     void updateMarkers();
     void refresh();
+    bool shows(const SampleManager::Ptr& s) const { return sample == s; }
+    std::function<void()> onPointsMoved; // a marker was dragged, or LOOP switched
 
     void paint(juce::Graphics& g) override;
     void resized() override;

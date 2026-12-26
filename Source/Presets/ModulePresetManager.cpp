@@ -2068,8 +2068,71 @@ std::vector<ModuleInfo> ModulePresetManager::getModulesForCategory(const juce::S
     return res;
 }
 
+static std::vector<ModulePresetManager::CategorySoundEntry>& soundCache()
+{
+    static std::vector<ModulePresetManager::CategorySoundEntry> cache;
+    return cache;
+}
+
+void ModulePresetManager::forgetSounds() { soundCache().clear(); }
+
+const std::vector<ModulePresetManager::CategorySoundEntry>& ModulePresetManager::getAllSounds()
+{
+    auto& all = soundCache();
+    if (! all.empty())
+        return all;
+    auto categories = getModuleCategories();
+    for (const auto& m : getAllModules())
+        categories.addIfNotAlreadyThere(m.category.isEmpty() ? juce::String("Custom") : m.category, true);
+    juce::StringArray seen;
+    for (const auto& category : categories)
+        for (auto& e : getSoundsForCategory(category))
+        {
+            const auto key = e.moduleId + "|" + e.preset.name;
+            if (seen.contains(key))
+                continue;
+            seen.add(key);
+            e.category = e.preset.isUserPreset && e.preset.category.isNotEmpty() ? e.preset.category : category;
+            categories.addIfNotAlreadyThere(e.category, true);
+            all.push_back(std::move(e));
+        }
+    std::stable_sort(all.begin(), all.end(), [&](const CategorySoundEntry& a, const CategorySoundEntry& b)
+        { return categories.indexOf(a.category, true) < categories.indexOf(b.category, true); });
+    return all;
+}
+
+juce::String ModulePresetManager::userModuleId(const juce::String& presetName)
+{
+    const auto safe = juce::File::createLegalFileName(presetName).toLowerCase().replace(" ", "_");
+    return "user_" + (safe.isEmpty() ? juce::String("custom_sound") : safe);
+}
+
+bool ModulePresetManager::renameSoundPreset(const juce::String& moduleId, const juce::String& oldName, const juce::String& newName)
+{
+    for (const auto& sp : getSoundPresetsForModule(moduleId))
+        if (sp.isUserPreset && sp.name == oldName)
+        {
+            // Pads know the sound by its module's id, so that stays
+            if (moduleId.startsWith("user_") || moduleId.startsWith("custom_"))
+                if (auto mod = getModuleById(moduleId); mod.id == moduleId)
+                {
+                    mod.name = newName;
+                    saveUserModule(mod);
+                }
+            auto renamed = sp;
+            renamed.name = newName;
+            if (! saveSoundPreset(renamed))
+                return false;
+            getSoundPresetsDir(moduleId).getChildFile(oldName + ".f64snd").deleteFile();
+            forgetSounds();
+            return true;
+        }
+    return false;
+}
+
 bool ModulePresetManager::saveUserModule(const ModuleInfo& mod)
 {
+    forgetSounds();
     auto dir = getModulesDir();
     if (! dir.exists())
         dir.createDirectory();
@@ -2406,6 +2469,7 @@ std::vector<SoundPreset> ModulePresetManager::getSoundPresetsForModule(const juc
 
 bool ModulePresetManager::saveSoundPreset(const SoundPreset& preset)
 {
+    forgetSounds();
     auto dir = getSoundPresetsDir(preset.moduleId);
     if (! dir.exists())
         dir.createDirectory();
@@ -2439,19 +2503,21 @@ bool ModulePresetManager::saveSoundPreset(const SoundPreset& preset)
     return f.replaceWithText(juce::JSON::toString(v, true));
 }
 
-bool ModulePresetManager::deleteSoundPreset(const juce::String& moduleId, const juce::String& presetName)
+bool ModulePresetManager::deleteSoundPreset(const juce::String& moduleId, const juce::String& presetName, bool toTrash)
 {
+    forgetSounds();
+    const auto away = [toTrash](const juce::File& file) { return toTrash ? file.moveToTrash() : file.deleteFile(); };
     bool ok = false;
     auto dir = getSoundPresetsDir(moduleId);
     auto f = dir.getChildFile(presetName + ".f64snd");
     if (f.existsAsFile())
-        ok = f.deleteFile();
+        ok = away(f);
 
     if (moduleId.startsWith("user_") || moduleId.startsWith("custom_"))
     {
         auto modFile = getModulesDir().getChildFile(moduleId + ".f64mod");
         if (modFile.existsAsFile())
-            ok = modFile.deleteFile() || ok;
+            ok = away(modFile) || ok;
     }
     return ok;
 }

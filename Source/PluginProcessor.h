@@ -15,6 +15,7 @@
 #include "Scripting/LuaEngine.h"
 #include "Presets/PresetManager.h"
 #include "Engine/PadWorkerPool.h"
+#include "Engine/PadPreview.h"
 #include <array>
 #include <memory>
 #include <string>
@@ -68,7 +69,10 @@ public:
     StepSequencer& getSequencer() { return sequencer; }
     juce::UndoManager& getUndoManager() { return undoManager; }
     /** Takes back the last change. Changes made with the controls are only recorded a moment later, so record them first */
-    bool undoLastChange() { apvts.copyState(); return undoManager.undo(); }
+    bool undoLastChange();
+    bool redoLastChange();
+    // For kits and banks: whatever this changes, Undo brings the whole plugin back to how it was. false: nothing was loaded
+    bool changeEverything(const std::function<bool()>& change);
 
     int lastUIWidth = 1200;
     int lastUIHeight = 800;
@@ -81,6 +85,9 @@ public:
 
     void triggerAudition(int pad, float velocity = 0.9f, bool recordable = false);
     void triggerStepAudition(int pad, float velocity, const StepData& stepData);
+    // A sample that loops or plays as a melody lasts until it is let go. Held: until releaseAudition(); otherwise it is let go after a moment.
+    void holdAudition(int pad, float velocity = 0.9f, bool recordable = false);
+    void releaseAudition(int pad);
     void setPadPLockPreviewActive(int pad, bool active, const PadParams& baseParams)
     {
         if (pad >= 0 && pad < kNumPads)
@@ -96,6 +103,15 @@ public:
     // What was just played, to drag into the DAW
     MidiCapture::Clip getPlayedMidi(int bars) const { return MidiCapture::withEvenHits(midiCapture.getLastBars(bars), [](int note) { return note; }); }
     const AudioCapture& getPlayedAudio() const { return audioCapture; }
+    // The pad that the last MIDI note played (not the sequencer or the mouse), and how many there were
+    int getLastMidiPad() const { return lastMidiPad.load(); }
+    uint32_t getMidiPadSerial() const { return midiPadSerial.load(); }
+    std::atomic<bool> editorFollowsMidi { false }; // the pad editor shows the pad that is played
+
+    PadPreview& previews() { if (preview == nullptr) preview = std::make_unique<PadPreview>(*this); return *preview; } // message thread
+    juce::RangedAudioParameter* padParameter(int pad, int index) const { return padPtrs[(size_t) pad][(size_t) index]; }
+    const std::string& padParameterId(int pad, int index) const { return padIds[(size_t) pad][(size_t) index]; }
+
     int getLastTriggeredPad() const { return lastTriggeredPad.load(); }
     uint64_t getPadTriggerSerial() const { return padTriggerSerial.load(); }
 
@@ -113,16 +129,47 @@ public:
     MasterFXParams modulatedMasterParams(bool display = true) const;
     void fillPadParams(int pad, PadParams& out, float modScale = 1.0f);
 
+    // getF(k): the value of the pad's parameter k, in the order of kPadParams
+    template <typename Get>
+    static void assignPadParams(PadParams& out, Get&& getF)
+    {
+        const auto getI = [&](int k) -> int { return (int) std::lround((double) getF(k)); };
+        out.level = getF(0);  out.pan = getF(1);  out.tune = getF(2);  out.decay = getF(3);
+        out.eqLF = getF(4);   out.eqLG = getF(5); out.eqMF = getF(6);  out.eqMG = getF(7);
+        out.eqHF = getF(8);   out.eqHG = getF(9);
+        out.cThr = getF(10);  out.cRat = getF(11); out.cAtk = getF(12); out.cRel = getF(13);
+        out.drive = getF(14);
+        out.fxType = getI(15);
+        out.fx1 = getF(16);   out.fx2 = getF(17); out.fx3 = getF(18);  out.fx4 = getF(19);
+        out.fx5 = getF(20);
+        out.sendA = getF(21); out.sendB = getF(22);
+        out.sendC = getF(23); out.sendD = getF(24);
+        out.choke = getI(25); out.outBus = getI(26);
+        out.mode = getI(27);  out.mchan = getI(28); out.mnote = getI(29); out.srcType = getI(30);
+        out.smplAtk = getF(31); out.smplDec = getF(32); out.smplSus = getF(33); out.smplRel = getF(34);
+        out.ifxType = getI(35);
+        out.ifx1 = getF(36);  out.ifx2 = getF(37); out.ifx3 = getF(38);  out.ifx4 = getF(39);
+        out.vcfType = getI(40);
+        out.vcfCut  = getF(41);
+        out.vcfRes  = getF(42);
+        out.vcfEnv  = getF(43);
+        out.cMg     = getF(44);
+        out.vcfDrive = getF(45);
+    }
+
 private:
     bool applyLearnedControl(const juce::String& id, float normalized);
     std::atomic<float> masterPeakL { 0.f }, masterPeakR { 0.f };
     std::atomic<int> lastTriggeredPad { -1 };
     std::atomic<uint64_t> padTriggerSerial { 0 };
+    std::atomic<int> lastMidiPad { -1 };
+    std::atomic<uint32_t> midiPadSerial { 0 };
     struct AuditionTrigger
     {
         int   pad = 0;
         float vel = 0.9f;
         bool  recordable = false;
+        bool  held = false, release = false;
         bool  hasLocks = false;
         uint64_t lockMask = 0;
         float pitch = 0.f, decay = 1.f, drive = 0.f, tone = 0.5f;
@@ -260,6 +307,13 @@ private:
 
     std::atomic<int64_t> clock { 0 };
     std::atomic<int> currentBank { 0 };
+    std::array<int, kNumPads> auditionLeft {}; // samples until an audition that would not end is let go, 0 = none
+    std::vector<juce::String> beforePresets; // the last few states that changeEverything() replaced
+    juce::String wholeState();
+    void restoreState(const void* data, int size);
+    void updateKitRoot();
+    void syncScripts();
+    std::unique_ptr<PadPreview> preview; // last: it reads the rest
 };
 
 } // namespace f64
